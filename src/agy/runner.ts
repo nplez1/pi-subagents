@@ -87,7 +87,8 @@ import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "../memory.js";
 import { buildAgentPrompt, type PromptExtras } from "../prompts.js";
 import { preloadSkills } from "../skill-loader.js";
 import type { SubagentType } from "../types.js";
-import { AGY_BRIDGE, agyLoadedInstructionFiles } from "./context-files.js";
+import { AGY_BRIDGE, agyLoadedInstructionFiles, withoutPiAgentDirInstructions } from "./context-files.js";
+import { toAgyDialect } from "./dialect.js";
 import { resolveAgyModel } from "./model.js";
 import {
 	type AgyResultPayload,
@@ -653,10 +654,14 @@ export async function runAgyAgent(
 	// `effectiveCwd`; a file it will load is dropped from the inherited copy rather
 	// than sent twice. pi's description of itself (its tools, their rules, its docs
 	// and skills) goes too: the CLI brings its own, and the child cannot call pi's.
-	const parentSystemPrompt = withoutPiHarnessSections(
-		withoutClaudeLoadedContext(
-			ctx.getSystemPrompt(),
-			agyLoadedInstructionFiles(effectiveCwd),
+	// pi's own directive files go further out still — they are addressed to pi's
+	// tools and say nothing an `agy` child can act on.
+	const parentSystemPrompt = withoutPiAgentDirInstructions(
+		withoutPiHarnessSections(
+			withoutClaudeLoadedContext(
+				ctx.getSystemPrompt(),
+				agyLoadedInstructionFiles(effectiveCwd),
+			),
 		),
 	);
 
@@ -718,6 +723,11 @@ export async function runAgyAgent(
 			extras,
 		);
 	}
+
+	// Speak this CLI's vocabulary (see `dialect.ts`): the agent definitions are
+	// written for pi and name tools this backend does not expose, so the text is
+	// rewritten rather than sent as-is.
+	systemPrompt = toAgyDialect(systemPrompt);
 
 	// Report the same frontmatter mistakes the pi path reports, so a typo'd `tools:`
 	// entry is no quieter just because the backend differs. Antigravity has no tool

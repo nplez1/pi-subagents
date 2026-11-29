@@ -29,17 +29,15 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 /**
- * The `<sub_agent_context>` a claude-backed child gets in place of pi's, which
- * tells it to prefer pi tools (`read`, `edit`, `find`, `grep`) the CLI does not
- * have. What stays is what holds in either harness.
+ * The bridge a claude-backed child gets in place of pi's, which tells it to prefer
+ * pi tools (`read`, `edit`, `find`, `grep`) the CLI does not have. What stays is
+ * what holds in either harness. No identity line and no wrapper tag: the agent is
+ * told what to do, never that it is a sub-agent.
  */
-export const CLAUDE_CODE_BRIDGE = `<sub_agent_context>
-You are operating as a sub-agent invoked to handle a specific task.
-- Make independent tool calls in parallel: when you already know several files or searches you need, issue them all in one turn
+export const CLAUDE_CODE_BRIDGE = `- Make independent tool calls in parallel: when you already know several files or searches you need, issue them all in one turn
 - Use absolute file paths
 - Do not use emojis
-- Be concise but complete
-</sub_agent_context>`;
+- Be concise but complete`;
 
 /**
  * The top-level sections of pi's rendered prompt that describe pi itself: its

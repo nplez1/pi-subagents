@@ -34,8 +34,8 @@ export interface PromptExtras {
    */
   workflowChild?: boolean;
   /**
-   * Replaces the append-mode `<sub_agent_context>` block. Its default names pi's
-   * own tools (`read`, `edit`, `find`, …); a backend whose child has other tools
+   * Replaces the append-mode tool-guidance block. Its default names pi's own
+   * tools (`read`, `edit`, `find`, …); a backend whose child has other tools
    * — the `claude` CLI — passes one in that child's vocabulary instead.
    */
   bridge?: string;
@@ -134,9 +134,9 @@ Return only the answer, in exactly the shape the prompt asks for — no preamble
   if (config.promptMode === "append") {
     const identity = parentSystemPrompt || genericBase;
 
-    const bridge = extras?.bridge ?? `<sub_agent_context>
-You are operating as a sub-agent invoked to handle a specific task.
-- Use the read tool instead of cat/head/tail
+    // No identity line and no wrapper tag: an agent is told what to do, not where
+    // it sits in pi. Only the bullets change behaviour, so only the bullets stay.
+    const bridge = extras?.bridge ?? `- Use the read tool instead of cat/head/tail
 - Use the edit tool instead of sed/awk
 - Use the write tool instead of echo/heredoc
 - Use the find tool instead of bash find/ls for file search
@@ -144,8 +144,7 @@ You are operating as a sub-agent invoked to handle a specific task.
 - Make independent tool calls in parallel
 - Use absolute file paths
 - Do not use emojis
-- Be concise but complete
-</sub_agent_context>`;
+- Be concise but complete`;
 
     const customSection = config.systemPrompt?.trim()
       ? `\n\n<agent_instructions>\n${config.systemPrompt}\n</agent_instructions>`
@@ -159,11 +158,12 @@ You are operating as a sub-agent invoked to handle a specific task.
     return identity + "\n\n" + bridge + "\n\n" + activeAgentTag + envBlock + worktreeBlock + workflowBlock + customSection + extrasSuffix;
   }
 
-  // "replace" mode — env header + the config's full system prompt
-  const replaceHeader = `You are a pi coding agent sub-agent.
-You have been invoked to handle a specific task autonomously.
-
-${envBlock}`;
+  // "replace" mode — env header + the config's full system prompt.
+  //
+  // No identity line: the agent is told what to do, not that it is a sub-agent
+  // handling a task autonomously. The task itself says that, and the env block is
+  // the one part it cannot infer.
+  const replaceHeader = envBlock;
 
   return activeAgentTag + replaceHeader + worktreeBlock + workflowBlock + "\n\n" + config.systemPrompt + extrasSuffix;
 }

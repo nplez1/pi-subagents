@@ -23,6 +23,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,7 +72,9 @@ import {
 	withoutAgyDisallowedTools,
 } from "./tools.js";
 import { AgyMessageTranslator } from "./translate.js";
+import { toAgyDialect } from "./dialect.js";
 import { createAgyWorkspace } from "./workspace.js";
+import { withoutPiAgentDirInstructions } from "./context-files.js";
 
 // ─── The fake CLI ────────────────────────────────────────────────────────────
 
@@ -873,8 +876,128 @@ describe("the generated Antigravity workspace", () => {
 	});
 });
 
-// ─── Translation ─────────────────────────────────────────────────────────────
+// ─── The prompt dialect ─────────────────────────────────────────────────────
 
+describe("rewriting a pi prompt into the CLI's dialect", () => {
+	// Trimmed from a captured `agy` run of the Explore agent: the shapes below are
+	// the ones that actually reached the CLI, not invented ones.
+	const exploreLike = `<active_agent name="Explore"/>
+
+# CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS
+Your role is EXCLUSIVELY to search and analyze existing code. You do NOT have access to file editing tools.
+
+# Tool Usage
+- Use the find tool for file pattern matching (NOT the bash find command)
+- Use the grep tool for content search (NOT bash grep/rg command)
+- Use the read tool for reading files (NOT bash cat/head/tail)
+- Use Bash ONLY for read-only operations
+
+# Search in one codemode script, not a series of calls
+Applies when you have a \`codemode\` tool. Claude Code exposes one only under its experimental Code
+Mode (\`REPL\`), which is off by default.
+
+- **Two in a row is the trigger.** Batch the sweep into one script.
+
+# Output
+- Use absolute file paths in all references
+`;
+
+	it("drops what cannot apply here, heading and all", () => {
+		const out = toAgyDialect(exploreLike);
+		expect(out).not.toContain("<active_agent");
+		expect(out).not.toContain("codemode");
+		expect(out).not.toContain("Claude Code");
+		expect(out).not.toContain("REPL");
+		// A heading with its body deleted would be an instruction with no content.
+		expect(out).not.toContain("# Search in one codemode script");
+	});
+
+	it("names the components this CLI actually exposes", () => {
+		const out = toAgyDialect(exploreLike);
+		expect(out).toContain("Use run_command for content search");
+		expect(out).toContain("Use run_command for file pattern matching");
+		expect(out).toContain("Use read_file for reading files");
+		expect(out).not.toContain("the grep tool");
+		expect(out).not.toContain("the read tool");
+	});
+
+	it("turns the read-only claim into an instruction it can keep", () => {
+		// `tools:` is no longer enforced, so the CLI always has write_file and the
+		// claim above would be false. The instruction is what actually survives.
+		expect(toAgyDialect("You do NOT have access to file editing tools.")).toBe(
+			"You do not create, modify, delete, move or copy files.",
+		);
+	});
+
+	it("keeps what still applies, and is idempotent", () => {
+		const out = toAgyDialect(exploreLike);
+		expect(out).toContain("# CRITICAL: READ-ONLY MODE");
+		expect(out).toContain("# Output");
+		expect(out).toContain("Use absolute file paths");
+		expect(toAgyDialect(out)).toBe(out);
+	});
+});
+
+// ─── pi's own directives ────────────────────────────────────────────────────
+
+describe("keeping pi's own directive files out of an agy prompt", () => {
+	it("drops pi's agent-dir file and keeps the project's", () => {
+		const prompt = `<project_context>
+Project-specific instructions and guidelines:
+
+<project_instructions path="/home/u/.pi/agent/AGENTS.md">
+# User Directives
+Use the Agent tool; get_subagent_result waits.
+</project_instructions>
+
+<project_instructions path="/repo/AGENTS.md">
+Repo rules.
+</project_instructions>
+</project_context>`;
+		const out = withoutPiAgentDirInstructions(prompt, "/home/u/.pi/agent");
+		// Addressed to pi's tools, which this child does not have.
+		expect(out).not.toContain("User Directives");
+		expect(out).not.toContain("get_subagent_result");
+		// The project's own words stay: the CLI reads what it discovers, and the rest
+		// is still the project talking.
+		expect(out).toContain("Repo rules.");
+	});
+
+	it("removes the wrapper once nothing is left in it", () => {		const prompt = `<project_context>
+Project-specific instructions and guidelines:
+
+<project_instructions path="/home/u/.pi/agent/AGENTS.md">
+# User Directives
+</project_instructions>
+</project_context>
+`;
+		expect(
+			withoutPiAgentDirInstructions(prompt, "/home/u/.pi/agent").trim(),
+		).toBe("");
+	});
+
+	it("still matches when the directive file is a symlink into a repo", () => {
+		// The real setup on this machine: ~/.pi/agent/AGENTS.md is a symlink into a
+		// dotfiles repo, so `realpath` reports a path nowhere near the agent dir. A
+		// comparison that resolves only one side silently strips nothing.
+		const root = mkdtempSync(join(tmpdir(), "agy-agentdir-"));
+		const repo = mkdtempSync(join(tmpdir(), "agy-dotfiles-"));
+		try {
+			writeFileSync(join(repo, "AGENTS.md"), "# User Directives\npi rules\n");
+			mkdirSync(join(root, "agent"), { recursive: true });
+			symlinkSync(join(repo, "AGENTS.md"), join(root, "agent", "AGENTS.md"));
+			const prompt = `<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path="${join(root, "agent", "AGENTS.md")}">\n# User Directives\npi rules\n</project_instructions>\n</project_context>`;
+			expect(
+				withoutPiAgentDirInstructions(prompt, join(root, "agent")).trim(),
+			).toBe("");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+			rmSync(repo, { recursive: true, force: true });
+		}
+	});
+});
+
+// ─── Translation ─────────────────────────────────────────────────────────────
 describe("Antigravity event translation", () => {
 	function translator() {
 		const usage: Array<{ input: number; output: number; cacheRead?: number }> =
