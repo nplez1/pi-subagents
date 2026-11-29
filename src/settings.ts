@@ -328,6 +328,28 @@ export interface SubagentsSettings {
   claudeCode?: boolean;
 
   /**
+   * Whether `agy/*` model specs may select the Antigravity backend.
+   * Defaults to `true`. Same switch, same reasons, as `claudeCode` above: on a
+   * machine without the external `agy` CLI — or without a Google AI Pro
+   * subscription behind it — the backend must be neither selectable nor silently
+   * substituted with a lookalike model from another provider.
+   *
+   * When `false`: `/subagents` stops offering the `agy/*` rows, and any remaining
+   * `agy/*` spec — a frontmatter pin, a `/subagents` default, a caller-supplied
+   * `Agent({ model })`, a workflow `agent()` model, a scheduled job, a resumed
+   * Antigravity conversation — is refused with a message naming this switch.
+   *
+   * A registry that actually defines a provider named `agy` keeps it: that is an
+   * ordinary pi provider, not this backend, and is unaffected by the switch.
+   *
+   * Persisted by `saveAgySetting` rather than the settings-menu snapshot, for the
+   * same reason as `claudeCode`: the snapshot writes the merged value into the
+   * project file, which would freeze a default `true` there and shadow a global
+   * `false` set later.
+   */
+  agy?: boolean;
+
+  /**
    * Per-agent defaults and enable/disable state configured through
    * `/subagents`: `{ "Explore": { model, thinking, enabled } }`.
    *
@@ -487,6 +509,9 @@ function sanitize(raw: unknown): SubagentsSettings {
   if (typeof r.claudeCode === "boolean") {
     out.claudeCode = r.claudeCode;
   }
+  if (typeof r.agy === "boolean") {
+    out.agy = r.agy;
+  }
   if (typeof r.workflowsEnabled === "boolean") {
     out.workflowsEnabled = r.workflowsEnabled;
   }
@@ -631,26 +656,78 @@ export function saveClaudeCodeSetting(
   enabled: boolean | undefined,
   cwd: string = process.cwd(),
 ): boolean {
-  const project = projectPath(cwd);
-  const path = readSettingsFile(project).claudeCode === undefined ? globalPath() : project;
-  return mutateSettingsFile(path, (raw) => {
-    if (typeof enabled === "boolean") raw.claudeCode = enabled;
-    else delete raw.claudeCode;
-  });
+  return saveBackendSetting("claudeCode", enabled, cwd);
 }
 
 /**
- * The switch as it can be READ without going through `isClaudeCodeEnabled` —
- * project over global, `undefined` when neither file sets one.
+ * Write the `agy` switch, touching nothing else in the file.
+ *
+ * Identical in shape and reasoning to `saveClaudeCodeSetting`, and deliberately a
+ * separate key in the same files rather than one "external backends" object: a
+ * machine can plausibly run the Antigravity CLI without the Claude Code one, and a
+ * shared flag would force it to enable both.
+ */
+export function saveAgySetting(
+  enabled: boolean | undefined,
+  cwd: string = process.cwd(),
+): boolean {
+  return saveBackendSetting("agy", enabled, cwd);
+}
+
+/**
+ * The one implementation both switches share: write a single boolean key to
+ * whichever file already sets it, and delete it when the value is undefined.
+ *
+ * Generic over the key because the alternative is two copies whose doc comments
+ * would slowly stop matching the code.
+ */
+function saveBackendSetting(
+  key: BackendSettingKey,
+  enabled: boolean | undefined,
+  cwd: string,
+): boolean {
+  const project = projectPath(cwd);
+  const path = readSettingsFile(project)[key] === undefined ? globalPath() : project;
+  return mutateSettingsFile(path, (raw) => {
+    if (typeof enabled === "boolean") raw[key] = enabled;
+    else delete raw[key];
+  });
+}
+
+/** The machine-scoped backend switches, as `readBackendSetting` addresses them. */
+export type BackendSettingKey = "claudeCode" | "agy";
+
+/**
+ * The switch as it can be READ without going through `isClaudeCodeEnabled` /
+ * `isAgyEnabled` — project over global, `undefined` when neither file sets one.
  *
  * Exists so the resolution path can pick up a hand edit without a restart, so a
  * report and a spawn cannot disagree about a machine the file says cannot run the
  * CLI.
  */
 export function readClaudeCodeSetting(cwd: string = process.cwd()): boolean | undefined {
-  const project = readSettingsFile(projectPath(cwd)).claudeCode;
+  return readBackendSetting("claudeCode", cwd);
+}
+
+/** The `agy` switch, read the same way. */
+export function readAgySetting(cwd: string = process.cwd()): boolean | undefined {
+  return readBackendSetting("agy", cwd);
+}
+
+/**
+ * A backend switch as a file states it — project over global, `undefined` when
+ * neither file sets one.
+ *
+ * Shared by both switches so a third one cannot be added with a subtly different
+ * precedence rule.
+ */
+export function readBackendSetting(
+  key: BackendSettingKey,
+  cwd: string = process.cwd(),
+): boolean | undefined {
+  const project = readSettingsFile(projectPath(cwd))[key];
   if (typeof project === "boolean") return project;
-  const global = readSettingsFile(globalPath()).claudeCode;
+  const global = readSettingsFile(globalPath())[key];
   return typeof global === "boolean" ? global : undefined;
 }
 
@@ -688,11 +765,14 @@ export function saveSettings(s: SubagentsSettings, cwd: string = process.cwd()):
   const toWrite: SubagentsSettings = { ...s };
   if (existing.agentOverrides !== undefined) toWrite.agentOverrides = existing.agentOverrides;
   else delete toWrite.agentOverrides;
-  // Same treatment, same reason: the snapshot omits `claudeCode`, so a write that
-  // did not re-attach the project's copy would DELETE it — silently re-enabling a
-  // backend this project turned off, while memory still says it is off.
-  if (existing.claudeCode !== undefined) toWrite.claudeCode = existing.claudeCode;
-  else delete toWrite.claudeCode;
+  // Same treatment, same reason: the snapshot omits `claudeCode` and `agy`, so a
+  // write that did not re-attach the project's copy would DELETE them — silently
+  // re-enabling a backend this project turned off, while memory still says it is
+  // off.
+  for (const key of ["claudeCode", "agy"] as const) {
+    if (existing[key] !== undefined) toWrite[key] = existing[key];
+    else delete toWrite[key];
+  }
   try {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, JSON.stringify(toWrite, null, 2), "utf-8");
@@ -728,10 +808,10 @@ export function applySettings(s: SubagentsSettings, appliers: SettingsAppliers):
   if (typeof s.reportUsage === "boolean") appliers.setReportUsage(s.reportUsage);
   if (typeof s.showCost === "boolean") appliers.setShowCost(s.showCost);
   if (typeof s.showModel === "boolean") appliers.setShowModel(s.showModel);
-  // `claudeCode` is not applied here. The files ARE its state (see
-  // `isClaudeCodeEnabled`), so copying the loaded value into memory would only
-  // create a stale second copy — one that survives the user deleting the line,
-  // or a hand edit made after startup.
+  // `claudeCode` and `agy` are not applied here. The files ARE their state (see
+  // `isClaudeCodeEnabled` / `isAgyEnabled`), so copying the loaded value into
+  // memory would only create a stale second copy — one that survives the user
+  // deleting the line, or a hand edit made after startup.
   if (typeof s.workflowsEnabled === "boolean") appliers.setWorkflowsEnabled(s.workflowsEnabled);
 }
 

@@ -21,6 +21,9 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { agyDisabledMessage, agyModelFromSpec, isAgyEnabled, isAgyModel } from "./agy/model.js";
+import { type AgyRunnerContext, readAgySidecar, resumeAgyAgent, runAgyAgent } from "./agy/runner.js";
+import { type AgySession, isAgySession } from "./agy/session.js";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getMemoryToolNames, getReadOnlyMemoryToolNames, getToolNamesForType } from "./agent-types.js";
 import { claudeCodeDisabledMessage, isClaudeCodeEnabled, isClaudeCodeModel, claudeCodeModelFromSpec } from "./claude-code/model.js";
 import { type ClaudeRunnerContext, readSidecar, resumeClaudeCodeAgent, runClaudeCodeAgent } from "./claude-code/runner.js";
@@ -704,11 +707,15 @@ function resolveConfiguredSessionDir(sessionDir: string | undefined, cwd: string
 }
 
 /**
- * Settings a Claude Code run shares with the pi path, resolved here because they
+ * Settings an external-CLI run shares with the pi path, resolved here because they
  * are owned by this module and the runner is imported by it — reading them over
  * there would be a runtime import cycle.
+ *
+ * One function for both backends: `ClaudeRunnerContext` and `AgyRunnerContext` are
+ * the same five fields, and a copy per backend would be a second place for the
+ * persistence precedence to drift out of step with the pi path.
  */
-function resolveClaudeRunnerContext(
+function resolveExternalRunnerContext(
   ctx: ExtensionContext,
   type: SubagentType,
   options: RunOptions,
@@ -764,6 +771,43 @@ export async function runAgent(
   const resumeSidecar = options.resumeSessionFile
     ? readSidecar(options.resumeSessionFile)
     : undefined;
+  // Which backend a resume belongs to is decided by the FILE, not by the resolved
+  // model: the `@agent-<name>` reopen path re-resolves a model from the agent's
+  // current defaults or the parent's rather than remembering what the original run
+  // used, so without this an Antigravity conversation would be reopened through pi
+  // (`SessionManager.open` on a JSON sidecar) and a pi conversation whose agent now
+  // defaults to `agy/*` would be reopened through the CLI.
+  const resumeAgySidecar = options.resumeSessionFile
+    ? readAgySidecar(options.resumeSessionFile)
+    : undefined;
+
+  if (resumeAgySidecar || (isAgyModel(options.model) && !resumeSidecar)) {
+    // The model asks for the CLI but the file it names is not a sidecar this
+    // extension wrote. Refusing is the only safe answer — opening it through pi
+    // would fail on a JSON sidecar, and running the CLI over a pi conversation
+    // would overwrite that transcript with a sidecar.
+    if (!resumeAgySidecar && options.resumeSessionFile) {
+      throw new Error(
+        `Cannot resume ${options.resumeSessionFile} as an Antigravity session: it is not an Antigravity sidecar.`,
+      );
+    }
+    // The conversation was created by the CLI, so the backend comes from the
+    // sidecar's recorded model, not from whatever the agent defaults to today.
+    const agyOptions = resumeAgySidecar && !isAgyModel(options.model)
+      ? { ...options, model: agyModelFromSpec(resumeAgySidecar.model) }
+      : options;
+    // The switch is checked here as well as in `resolveModel`, because two paths
+    // reach this branch without a model string to resolve: an RPC caller that
+    // forwards an already-resolved model OBJECT, and a resume, which rebuilds one
+    // from the sidecar. Gating only resolution would let a disabled machine still
+    // start the CLI by either route.
+    if (!isAgyEnabled()) {
+      const model = agyOptions.model;
+      throw new Error(agyDisabledMessage(model ? `${model.provider}/${model.id}` : "agy/*"));
+    }
+    return runAgyAgent(ctx, type, prompt, agyOptions, resolveExternalRunnerContext(ctx, type, agyOptions));
+  }
+
   if (isClaudeCodeModel(options.model) || resumeSidecar) {
     // The two disagree: the resolved model asks for the CLI but the file it names
     // is not a sidecar this extension wrote. Refusing is the only safe answer —
@@ -788,7 +832,7 @@ export async function runAgent(
       const model = claudeOptions.model;
       throw new Error(claudeCodeDisabledMessage(model ? `${model.provider}/${model.id}` : "claude/*"));
     }
-    return runClaudeCodeAgent(ctx, type, prompt, claudeOptions, resolveClaudeRunnerContext(ctx, type, claudeOptions));
+    return runClaudeCodeAgent(ctx, type, prompt, claudeOptions, resolveExternalRunnerContext(ctx, type, claudeOptions));
   }
 
   const config = getConfig(type);
@@ -1444,8 +1488,27 @@ export async function resumeAgent(
     signal?: AbortSignal;
   },
 ): Promise<{ text: string; failure?: string; aborted: boolean; steered: boolean }> {
-  // A Claude Code session continues against the CLI by its own session id,
-  // rather than through a pi session — there is no pi session behind it.
+  // A Claude Code or Antigravity session continues against its CLI by its own
+  // conversation id, rather than through a pi session — there is no pi session
+  // behind it.
+  if (isAgySession(session)) {
+    // Continuing a live CLI conversation is still starting it, so the switch
+    // applies here too — otherwise a machine that disabled the backend keeps
+    // driving the CLI for every agent already running.
+    if (!isAgyEnabled()) {
+      const model = (session as { model?: { provider: string; id: string } }).model;
+      throw new Error(agyDisabledMessage(model ? `${model.provider}/${model.id}` : "agy/*"));
+    }
+    const continued = await resumeAgyAgent(session as AgySession, prompt, {
+      onToolActivity: options.onToolActivity,
+      onAssistantUsage: options.onAssistantUsage,
+      signal: options.signal,
+    });
+    // The CLI owns its own turn loop, so neither the limit nor its grace can be
+    // applied here; a continued conversation is never reported as aborted.
+    return { aborted: false, steered: false, ...continued };
+  }
+
   if (isClaudeCodeSession(session)) {
     // Continuing a live CLI conversation is still starting it, so the switch
     // applies here too — otherwise a machine that disabled the backend keeps

@@ -13,6 +13,7 @@ https://github.com/user-attachments/assets/8685261b-9338-4fea-8dfe-1c590d5df543
 ## Features
 
 - **Claude Code look & feel** — same tool names, calling conventions, and UI patterns (`Agent`, `get_subagent_result`, `steer_subagent`) — feels native
+- **Two external backends** — `claude/*` runs a subagent on the Claude Code CLI, `agy/*` on Google's Antigravity CLI (`agy`). Same widget, viewer, transcript and accounting as any other subagent; see [Claude Code backend](#claude-code-backend) and [Antigravity backend](#antigravity-backend)
 - **Parallel background agents** — spawn multiple agents that run concurrently with automatic queuing (configurable concurrency limit, default 10) and immediate individual completion notifications
 - **Live fleet view** — persistent below-editor view with animated spinners, live tool activity, context utilization, and colored status icons. Configurable via `/agents → Settings → Widget`: `all` (every agent), `background` (default — hides foreground runs, which already render inline as the `Agent` tool result), or `off`
 - **FleetView** — Claude Code-style navigable list of the running subagents, drawn by that same below-editor view. Press `↓` (or `←`) at an empty prompt and the live data becomes selectable in place — heading, rows and indentation are unchanged, the cursor just appears on the already-visible rows; `↑`/`↓` move it, `Enter` opens the selected agent's live, auto-updating conversation, and `Esc` returns to the idle live view. Finished agents linger briefly before dropping out, and a viewer stays open through completion so you can read the final output. Turn navigation off via `/agents → Settings → Fleet view` (the live tree stays; use `/agents → Settings → Widget` to choose which agents it shows)
@@ -739,6 +740,8 @@ When on, each subagent spawn's effective model is validated against pi's own `en
 
 **Pattern format:** only exact `provider/modelId` entries are honored (e.g. `anthropic/claude-haiku-4-5-20251001`). Glob patterns (`*sonnet*`), bare model IDs, and `:thinking` suffixes — which pi itself supports — are silently dropped here. pi's `/scoped-models` picker writes exact entries, so the limitation is invisible if you configure scope through the UI. Hand-edited globs produce an empty allowed set (scope check becomes a no-op).
 
+**External backends** (`claude/*`, `agy/*`) cannot appear in that list in any form `resolveEnabledModels` understands, because they name a CLI rather than a model pi serves. They are gated differently: when scope is on, an exact entry (`claude/sonnet`, `agy/neon`) or the backend wildcard (`claude/*`, `agy/*`) in `enabledModels` is how you opt that backend in. Without one, a caller-supplied `claude/*` or `agy/*` model is refused like any other out-of-scope model — which matters, because the CLI such a spawn starts runs with permissions bypassed and the model may have been chosen by the LLM.
+
 **No-op safety:** if `enabledModels` is missing or empty in pi's settings, scope check skips entirely — no false positives, no spurious errors.
 
 ## Claude Code backend
@@ -811,11 +814,95 @@ The setting is also re-read from disk on every resolution rather than captured o
 
 **Testing.** `PI_SUBAGENTS_CLAUDE_LIVE=1 npx vitest run src/claude-code/claude-code.live.test.ts` exercises the real CLI; the default run uses a fake binary and needs no auth.
 
+## Antigravity backend
+
+A subagent whose model starts with `agy/` is executed by the **Antigravity CLI** (`agy`, Google's `agy` binary) instead of a pi session:
+
+```yaml
+---
+name: reviewer
+description: Reviews a diff in depth
+model: agy/hydrogen      # one of neon, carbon, hydrogen, opus, sonnet — or any `agy models` id
+thinking: high           # → `--effort high`
+---
+```
+
+Or per call: `Agent({ subagent_type: "general-purpose", model: "agy/neon", ... })`. Backend selection rides on the model string exactly as `claude/*` does, so every spawn path works unchanged — the `Agent` tool, nested delegation, workflow `agent()`, the scheduler, cross-extension RPC and `/subagents` defaults — and an agent with no `model:` still inherits the parent and runs on pi.
+
+| Spec | `agy --model` | Effort rungs |
+|---|---|---|
+| `agy/neon` | `gemini-4-neon` | low, medium, high, xhigh |
+| `agy/carbon` | `gemini-4-carbon` | low, medium, high |
+| `agy/hydrogen` | `gemini-4-hydrogen` | low, medium, high, xhigh |
+| `agy/opus` | `claude-opus-5-5` | low, medium, high |
+| `agy/sonnet` | `claude-sonnet-5-5` | low, medium, high |
+
+The aliases are a convenience list, not a registry: the CLI resolves the id, so any `agy models` id also works (`agy/gemini-4-argon-medium`), and `custom…` in `/subagents` accepts one. Argon is deliberately not an alias — the five above are what this backend offers — but a full id reaches it.
+
+| pi concept | Antigravity mechanism |
+|---|---|
+| `model: agy/neon` | `--model gemini-4-neon` |
+| `thinking: high` | `--effort high`; `minimal` folds to `low`, `max` to `xhigh`, and an effort above a family's ceiling clamps down to it |
+| `model: agy/neon-high` | the rung rides in the id instead, and `--effort` is then omitted (the CLI refuses both) |
+| the agent's system prompt | an `AGENTS.md` in a per-run temp workspace, passed with `--add-dir` |
+| `agent({ schema })` | `--json-schema`, alongside the instructions |
+| `tools:` / `disallowed_tools:` | an advisory `## Tool policy` section of that file — not enforced (see below) |
+| `steer_subagent` | a `PreInvocation` hook that injects the instruction at the next model call |
+| `max_turns` | enforced client-side: a wrap-up steer at the limit, a hard stop `graceTurns` later |
+| `persist_session` | a sidecar recording the CLI's conversation id; resume uses `--conversation` |
+| `isolation: worktree` | the child runs with `cwd` in the worktree copy |
+
+**System prompt.** `agy` has no flag for it, and the CLI's Custom Agents are the wrong vehicle: from 1.5.17 a session started through `.agents/agents/*`, a plugin agent or their subagents is billed as a custom-agent request at **4x the quota per token** — Google closed the report as intentional, shipped it with no changelog entry and left it out of `/usage` ([#1890](https://github.com/google-antigravity/antigravity-cli/issues/1890), [#1998](https://github.com/google-antigravity/antigravity-cli/issues/1998)). The default agent reads `AGENTS.md` from any `--add-dir` folder at the standard rate, so each run writes a throwaway workspace holding `<tmp>/pi-subagents-agy-<run>/AGENTS.md` (the prompt) and the steer hook under `.agents/`, and passes it as `--add-dir`. A context file in an *added* directory is discovered with the run's own cwd elsewhere (probed on 1.5.20). The directory is created in the system temp root rather than in your project or your global `~/.gemini/config/`, because discovery is real configuration — a file dropped in either would show up in your own `agy` sessions and in your IDE — and it is removed when the run ends.
+
+Two consequences worth knowing. The default agent's prompt is larger than a generated agent's (probed: ~9.8k input tokens per turn against ~3.7k), so a run sends more tokens — that is the price of the 1x rate. And a context file is re-read on every run rather than fixed into the conversation, so the sidecar carries the text and a resume writes it again; without that a continuation silently lost its instructions (probed).
+
+**Measured, so the trade is visible.** On 1.5.20 with a Google AI Pro subscription, comparing three-run batches of `agy -p --agent <file>` against the same batches on `AGENTS.md`, there was **no multiplier on this transport**: 1.005x per token on Carbon with the report's exact frontmatter (`mainAgent: true`, `subagent: false`, `tools: []`), and the custom-agent path used *less* quota per run because its prompt is smaller. #1890 measured the surcharge through `agy acp`; print mode does not appear to be billed the same way. Google has called the increase intentional, so this backend does not rely on that staying true. To re-measure after an `agy update`, read the weekly `remaining_fraction` from `agy -p "/usage" --output-format json` before and after a batch of runs.
+
+**Structured output.** `--json-schema` is passed straight through and the parsed object arrives as `structured_output`. Nothing is needed under it: with a Custom Agent the CLI withholds its `finish` tool, which is how it enforces a schema, so `--agent` and `--json-schema` used to be mutually exclusive and a structured run had to carry its instructions in the user turn instead. The default agent has no such conflict, so the schema and the workspace `AGENTS.md` coexist and every run takes the same path.
+
+**Permissions and tool policy.** Runs use `--dangerously-skip-permissions`, for the same reason the Claude Code backend does: in print mode there is no human to answer a permission prompt. **`tools:` is not enforced on this backend.** It was, through the Custom Agent's `tools:` frontmatter, where an undeclared component did not exist for the model at all — and that frontmatter is exactly the 4x path. What the runner writes instead is a `## Tool policy` section of `AGENTS.md` naming the components the agent declared, so a restricted agent is *asked* to stay restricted rather than *stopped* from doing otherwise. Treat `tools:` on an `agy/*` agent as a strong instruction, not a boundary, and use hooks or another backend where it has to be one. The mapping is unchanged:
+
+- **`read`, `write`, `edit`, `bash`** become `read_file`, `write_file`, `edit_file`, `run_command`; `disallowed_tools:` entries are removed from that list, with a pi built-in expanding to every component that provides it.
+- **`grep`, `find` and `ls` are the shell.** The CLI registers `find_by_name`, `grep_search` and `list_dir` as deprecated no-op stubs (they exist as names and expose nothing), so those three pi built-ins map to `run_command` — which is also how the CLI's own default agent searches. `tools: read, ls` therefore names `read_file` and `run_command`; `tools: none` says the agent has no components at all.
+
+**Tool rendering.** Antigravity's calls are mapped to their pi equivalents before they become messages (`read_file`→`read`, `write_file`→`write`, `edit_file`→`edit`, `run_command`→`bash`), so tool rows render through pi's own components. The stream carries only a *summary* of each call — a `write_file` step reports its path and not the bytes it wrote — so a row shows what the tool did rather than replaying the file. Tools with no pi counterpart (`search_web`, `manage_task`, `browser_*`, …) keep their own name and render as generic cards.
+
+**Resume** continues the conversation by the CLI's own conversation id, so the CLI keeps the real context. The instructions are written again from the sidecar: a context file is read per run rather than fixed into the conversation, and a continuation that skipped it answered from its own judgement (probed). It requires the original run to have been persisted; a run started with `persist_session: false` reports that plainly.
+
+**Steering works, by a different route.** `steer_subagent` on an `agy/*` agent hands the model an instruction at its next model call. The CLI's stdin cannot do it — a `user` message written mid-turn is queued and answered as a *second* turn with its own `result`, and `control_request` is "not supported yet" — so this backend uses a hook instead: `PreInvocation` fires before every model call, and its `injectSteps` payload is added to the model's context. A steer therefore lands as soon as the tool that was in flight finishes, which is the same "after the current tool execution" contract the Claude Code backend gives. `max_turns` uses the same channel: reaching the limit steers the agent to wrap up, and `graceTurns` turns later the run is stopped.
+
+What no channel here can do is interrupt a tool that is already running — that is what `stop_subagent` is for, and it ends the run.
+
+**Cost** is not reported: a Google AI Pro subscription bills a quota, not tokens, and the CLI prices nothing. Token counts are real (from `step_update.usage`; `result.usage` is cumulative for the conversation and is deliberately not added on top). **Context-window percentage is not shown**, for the same reason as the Claude Code backend.
+
+**Requirements.** `agy` on `PATH` and authenticated (`agy -p 'hi'` should answer). Override the binary with `PI_SUBAGENTS_AGY_BIN`. Print mode waits for a turn to complete by default, which matches a pi subagent; export `PI_SUBAGENTS_AGY_PRINT_TIMEOUT` (e.g. `25m`) if you want the CLI to bound it, and it will then report a partial answer as `print_timeout`.
+
+**On Windows**, the steer channel is inert: hook commands run through `cmd /c`, and the hook is POSIX `sh`. Tool policy is unaffected — it is the agent file's `tools:` list, which is platform-neutral.
+
+### Turning the Antigravity backend off
+
+For a machine without the CLI or without a subscription behind it:
+
+```json
+// ~/.pi/agent/subagents.json — this machine (a project's .pi/subagents.json overrides it)
+{ "agy": false }
+```
+
+Or toggle `/agents` → Settings → Antigravity, which rewrites that key in whichever file already sets it (the global one when neither does) and never copies it into a project file. Applied live. With the backend off:
+
+- `/subagents` no longer lists the `agy/*` rows.
+- Every remaining `agy/*` spec is **refused by name**, wherever it comes from — a frontmatter pin, a `/subagents` default, `Agent({ model: "agy/neon" })`, an already-resolved model object over the RPC bridge, a resumed Antigravity conversation, a workflow `agent()` model or a scheduled job.
+- It does **not** fall through to the registry, for the same reason as `claude/*`: a fuzzy match could run a model from a provider you never named.
+
+A registry that defines a real provider called `agy` is untouched.
+
+**Testing.** `PI_SUBAGENTS_AGY_LIVE=1 npx vitest run src/agy/agy.live.test.ts` exercises the real CLI; the default run uses a fake binary and needs no auth.
+
 ## Persistent Settings
 
-Runtime tuning values set via `/agents` → Settings (max concurrency, max foreground concurrency, default max turns, grace turns, nested depth, fallback agent, default join mode, scheduling on/off, scope models on/off, Claude Code backend on/off, disable defaults on/off, strict agent files on/off, agent mentions on/off, output transcript on/off, tool description full/compact/custom, widget all/background/off, usage reporting on/off, cost display on/off, model display on/off) persist across pi restarts. Two files, merged on load:
+Runtime tuning values set via `/agents` → Settings (max concurrency, max foreground concurrency, default max turns, grace turns, nested depth, fallback agent, default join mode, scheduling on/off, scope models on/off, Claude Code backend on/off, Antigravity backend on/off, disable defaults on/off, strict agent files on/off, agent mentions on/off, output transcript on/off, tool description full/compact/custom, widget all/background/off, usage reporting on/off, cost display on/off, model display on/off) persist across pi restarts. Two files, merged on load:
 
-- **Global:** `~/.pi/agent/subagents.json` — your machine-wide defaults. Edit by hand; the `/agents` menu never writes here, with one exception: the Claude Code switch rewrites its own key in whichever file sets it, so a machine-wide `claudeCode` stays machine-wide (`/subagents` also writes here, for per-agent defaults).
+- **Global:** `~/.pi/agent/subagents.json` — your machine-wide defaults. Edit by hand; the `/agents` menu never writes here, with one exception: a backend switch (`claudeCode`, `agy`) rewrites its own key in whichever file sets it, so a machine-wide switch stays machine-wide (`/subagents` also writes here, for per-agent defaults).
 - **Project:** `<cwd>/.pi/subagents.json` — per-project overrides. Written by `/agents` → Settings and by `/subagents`.
 
 **Precedence:** project overrides global on any field present in both. Missing fields fall back to the hardcoded defaults (max concurrency `10`, max foreground concurrency `0` = unlimited, default max turns unlimited, grace turns `5`, nested depth `2`, join mode `smart`, defaults enabled).

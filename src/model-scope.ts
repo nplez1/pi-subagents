@@ -7,37 +7,40 @@
  * `disableDefaults` lives in agent-types.ts: both entry points need it.
  */
 
+import { isAgyModel } from "./agy/model.js";
 import { isClaudeCodeModel } from "./claude-code/model.js";
 import { isModelInScope, type ModelRegistryRef, readEnabledModels, resolveEnabledModels } from "./enabled-models.js";
 
 /**
- * Whether `enabledModels` opts a `claude/*` backend in.
+ * Whether `enabledModels` opts an external backend in.
  *
  * Matching is the same exact, case-insensitive `provider/spec` form the rest of
- * the allowlist uses, plus a `claude/*` wildcard for "any Claude Code model" —
- * the spec after the prefix is resolved by the CLI, so there is no registry list
- * to enumerate and picking one spelling per Claude release would go stale.
+ * the allowlist uses, plus a `<provider>/*` wildcard for "any model of this
+ * backend" — the spec after the prefix is resolved by the CLI, so there is no
+ * registry list to enumerate and picking one spelling per model release would go
+ * stale.
  */
-function isClaudeSpecAllowed(
+function isBackendSpecAllowed(
   model: { provider: string; id: string },
   patterns: string[] | undefined,
 ): boolean {
   if (!patterns) return false;
   const wanted = model.id.toLowerCase();
+  const prefix = `${model.provider.toLowerCase()}/`;
   return patterns.some(pattern => {
     const trimmed = pattern?.trim().toLowerCase();
-    if (!trimmed?.startsWith("claude/")) return false;
-    const spec = trimmed.slice("claude/".length);
+    if (!trimmed?.startsWith(prefix)) return false;
+    const spec = trimmed.slice(prefix.length);
     return spec === "*" || spec === wanted;
   });
 }
 
-/** Message for a claude spec the allowlist does not carry, naming the fix. */
-function claudeOptInHint(): string {
+/** Message for a backend spec the allowlist does not carry, naming the fix. */
+function backendOptInHint(provider: string, label: string, example: string): string {
   return [
-    "Claude Code models are gated by the same `enabledModels` list. Add the",
-    'backend there to allow it, e.g. "claude/sonnet" — or "claude/*" for any',
-    "Claude Code model.",
+    `${label} models are gated by the same \`enabledModels\` list. Add the`,
+    `backend there to allow it, e.g. "${provider}/${example}" — or "${provider}/*" for any`,
+    `${label} model.`,
   ].join(" ");
 }
 
@@ -84,23 +87,29 @@ export function checkModelScope(args: {
   const { model, cwd, modelRegistry, callerSupplied, agentLabel, modelInput } = args;
   if (!model) return { kind: "ok" };
 
-  // `claude/*` selects an execution backend rather than a model pi serves, so it
-  // can never resolve through `enabledModels` — that list holds provider/modelId
-  // pairs pi can actually reach, and `resolveEnabledModels` drops anything it
-  // cannot find in the registry. The allowlist therefore cannot *describe* a
-  // claude spec, and applying it as written would reject every Claude Code spawn.
+  // `claude/*` and `agy/*` select an execution BACKEND rather than a model pi
+  // serves, so neither can resolve through `enabledModels` — that list holds
+  // provider/modelId pairs pi can actually reach, and `resolveEnabledModels` drops
+  // anything it cannot find in the registry. The allowlist therefore cannot
+  // *describe* such a spec, and applying it as written would reject every spawn
+  // through either backend.
   //
   // What it can still do is gate the backend, which matters because the model can
   // be chosen by the LLM through the Agent tool's `model` parameter: without a
   // gate, `model: claude/opus` would be a way around a scope the user switched on
   // deliberately — and the CLI it spawns runs with permissions bypassed. So a
-  // `claude/…` entry (or `claude/*` for all of them) in the same list is how the
-  // user opts the backend in. Scope enforcement off means no gate at all, exactly
-  // as it does for every other model.
-  if (isClaudeCodeModel(model)) {
+  // `claude/…` or `agy/…` entry (or the `<provider>/*` wildcard) in the same list
+  // is how the user opts that backend in. Scope enforcement off means no gate at
+  // all, exactly as it does for every other model.
+  const backend = isClaudeCodeModel(model)
+    ? { provider: "claude", label: "Claude Code", example: "sonnet" }
+    : isAgyModel(model)
+      ? { provider: "agy", label: "Antigravity", example: "neon" }
+      : undefined;
+  if (backend) {
     if (!scopeModelsEnabled) return { kind: "ok" };
-    if (isClaudeSpecAllowed(model, readEnabledModels(cwd))) return { kind: "ok" };
-    const list = claudeOptInHint();
+    if (isBackendSpecAllowed(model, readEnabledModels(cwd))) return { kind: "ok" };
+    const list = backendOptInHint(backend.provider, backend.label, backend.example);
     if (callerSupplied) {
       return {
         kind: "error",

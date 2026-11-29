@@ -178,6 +178,17 @@ describe("saveSettings preservation", () => {
 		expect(raw.maxConcurrent).toBe(3);
 	});
 
+	it("does not erase the project's agy switch", () => {
+		// Same re-attach, and the second key is where it could quietly be forgotten.
+		mkdirSync(join(cwd, ".pi"), { recursive: true });
+		writeFileSync(projectFile(), JSON.stringify({ agy: false, claudeCode: true }), "utf-8");
+		saveSettings({ maxConcurrent: 3 } as SubagentsSettings, cwd);
+		const raw = JSON.parse(readFileSync(projectFile(), "utf-8"));
+		expect(raw.agy).toBe(false);
+		expect(raw.claudeCode).toBe(true);
+		expect(raw.maxConcurrent).toBe(3);
+	});
+
 	it("does not erase project agentOverrides when the settings menu saves", () => {
 		saveAgentOverridesForScope({ Explore: { model: "a/b" } }, "project", cwd);
 		saveSettings({ maxConcurrent: 7 } as SubagentsSettings, cwd);

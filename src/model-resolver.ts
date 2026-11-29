@@ -2,6 +2,7 @@
  * Model resolution: exact match ("provider/modelId") with fuzzy fallback.
  */
 
+import { agyDisabledMessage, createAgyModel, isAgyEnabled, isAgyModelSpec } from "./agy/model.js";
 import { claudeCodeDisabledMessage, createClaudeCodeModel, isClaudeCodeEnabled, isClaudeCodeModelSpec } from "./claude-code/model.js";
 
 /**
@@ -13,7 +14,22 @@ import { claudeCodeDisabledMessage, createClaudeCodeModel, isClaudeCodeEnabled, 
  * same rule to the list it already has instead of contradicting it.
  */
 export function registryHasClaudeProvider(models: { provider?: string }[] | undefined): boolean {
-  return Array.isArray(models) && models.some((m) => m?.provider?.toLowerCase() === "claude");
+  return registryHasProvider(models, "claude");
+}
+
+/**
+ * The same question for `agy`.
+ *
+ * Antigravity is a newer name than Claude Code and a more plausible one for a user
+ * to have already claimed for a provider of their own, which is exactly why the
+ * check exists rather than being assumed away.
+ */
+export function registryHasAgyProvider(models: { provider?: string }[] | undefined): boolean {
+  return registryHasProvider(models, "agy");
+}
+
+function registryHasProvider(models: { provider?: string }[] | undefined, name: string): boolean {
+  return Array.isArray(models) && models.some((m) => m?.provider?.toLowerCase() === name);
 }
 
 export interface ModelEntry {
@@ -107,6 +123,15 @@ export function resolveModel(
     // a provider they did not name.
     if (!isClaudeCodeEnabled()) return claudeCodeDisabledMessage(input);
     return createClaudeCodeModel(input);
+  }
+
+  // `agy/*` is the same arrangement for the Antigravity CLI, and answered in the
+  // same place for the same reason: no registry entry will ever exist for it, and
+  // every resolution call site has to route to the backend without knowing it
+  // exists. A registry that defines a provider named `agy` keeps it.
+  if (isAgyModelSpec(input) && !registryHasAgyProvider(all)) {
+    if (!isAgyEnabled()) return agyDisabledMessage(input);
+    return createAgyModel(input);
   }
 
   // Available models (those with auth configured)
