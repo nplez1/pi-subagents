@@ -1335,6 +1335,43 @@ describe("running a subagent on the agy CLI", () => {
 		}
 	});
 
+	it("sends no memory block, even for an agent that declares one", async () => {
+		// pi's memory is a directory, a MEMORY.md index and a frontmatter format that
+		// persist across pi sessions. A scripted `agy -p` call has none of that, so the
+		// block would ask the child to maintain a system it cannot see.
+		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
+		const generalPurpose = DEFAULT_AGENTS.get("general-purpose");
+		expect(generalPurpose).toBeTruthy();
+		registerAgents(
+			new Map([
+				[
+					"memo-probe",
+					{
+						...generalPurpose!,
+						name: "memo-probe",
+						description: "probe",
+						memory: "project",
+					},
+				],
+			]),
+		);
+		try {
+			await runAgyAgent(
+				makeCtx(workDir),
+				"memo-probe",
+				"do the thing",
+				makeOptions(),
+				{ graceTurns: 5, persistSession: false },
+			);
+			const agentsMd = readCapture().workspace?.["AGENTS.md"] ?? "";
+			expect(agentsMd).not.toContain("Agent Memory");
+			expect(agentsMd).not.toContain("MEMORY.md");
+		} finally {
+			delete process.env.FAKE_AGY_CAPTURE_FILE;
+			registerAgents(new Map());
+		}
+	});
+
 	it("cleans its workspace up once the run is over", async () => {
 		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
 		try {

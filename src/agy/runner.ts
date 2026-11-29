@@ -73,7 +73,6 @@ import type { RunOptions, RunResult } from "../agent-runner.js";
 import {
 	BUILTIN_TOOL_NAMES,
 	getAgentConfig,
-	getToolNamesForType,
 } from "../agent-types.js";
 import { runInChildSessionContext } from "../child-context.js";
 import {
@@ -83,7 +82,6 @@ import {
 import { buildParentContext } from "../context.js";
 import { DEFAULT_AGENTS } from "../default-agents.js";
 import { detectEnv } from "../env.js";
-import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "../memory.js";
 import { buildAgentPrompt, type PromptExtras } from "../prompts.js";
 import { preloadSkills } from "../skill-loader.js";
 import type { SubagentType } from "../types.js";
@@ -675,30 +673,12 @@ export async function runAgyAgent(
 		if (loaded.length > 0) extras.skillBlocks = loaded;
 	}
 
-	// Memory, with the same write-capability branch the pi path takes. The tool
-	// names only shape the prompt here, but a read-only memory scope must still
-	// produce the read-only prompt.
-	if (agentConfig?.memory) {
-		const existing = new Set(getToolNamesForType(type));
-		const denied = agentConfig.disallowedTools
-			? new Set(agentConfig.disallowedTools)
-			: undefined;
-		const effectivelyHas = (name: string) =>
-			existing.has(name) && !denied?.has(name);
-		if (effectivelyHas("write") || effectivelyHas("edit")) {
-			extras.memoryBlock = buildMemoryBlock(
-				agentConfig.name,
-				agentConfig.memory,
-				configCwd,
-			);
-		} else {
-			extras.memoryBlock = buildReadOnlyMemoryBlock(
-				agentConfig.name,
-				agentConfig.memory,
-				configCwd,
-			);
-		}
-	}
+	// No memory block, even for an agent that sets `memory:`. That block is pi's
+	// protocol — a directory, a MEMORY.md index, a frontmatter format and a promise
+	// that it persists across pi sessions — and none of it exists for a scripted
+	// `agy -p` call. Sending it would ask the model to maintain a system it cannot
+	// see and would describe another harness on the way. A run that needs context
+	// gets it in the prompt or in the repository, like any script would.
 
 	let systemPrompt: string;
 	if (agentConfig) {
