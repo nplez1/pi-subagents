@@ -274,6 +274,9 @@ const SIDECAR_PROBE_BYTES = 64 * 1024;
 /** The marker that identifies a sidecar, and its `type` field. */
 const SIDECAR_TYPE = "pi-subagents:agy-session";
 
+/** How a sidecar OPENS, so the sniff cannot be fooled by a mention further in. */
+const SIDECAR_HEAD = /^\s*\{\s*"type"\s*:\s*"pi-subagents:agy-session"/;
+
 /** Read at most `SIDECAR_PROBE_BYTES` from the start of a file. */
 function readPrefix(path: string): string | undefined {
 	let fd: number | undefined;
@@ -314,9 +317,12 @@ export function readAgySidecar(path: string): AgySessionSidecar | undefined {
 		if (prefix === undefined) return undefined;
 		// A sidecar now carries the run's instructions, so it can outgrow the probe and
 		// a prefix parse would fail on truncated JSON — quietly losing resume. Sniff the
-		// type from the prefix, then read the whole file. A pi transcript (the usual
-		// caller on the pi path) never matches and stays bounded by the probe.
-		const text = prefix.includes(SIDECAR_TYPE) ? readFileSync(path, "utf-8") : prefix;
+		// type from the START of the prefix (the field order `writeSidecar` produces),
+		// then read the whole file. A multi-megabyte pi transcript that merely MENTIONS
+		// the marker further in must not trigger a whole-file read.
+		const text = SIDECAR_HEAD.test(prefix)
+			? readFileSync(path, "utf-8")
+			: prefix;
 		const parsed = JSON.parse(text) as AgySessionSidecar;
 		if (parsed?.type !== SIDECAR_TYPE) return undefined;
 		return typeof parsed.agyConversationId === "string" &&
@@ -894,7 +900,7 @@ export async function runAgyAgent(
 	// reach it. Written after the fact because the id only exists mid-run.
 	if (sidecarPath && session.conversationId && !outcome.aborted) {
 		writeSidecar(sidecarPath, {
-			type: "pi-subagents:agy-session",
+			type: SIDECAR_TYPE,
 			agyConversationId: session.conversationId,
 			model: model.id,
 			cwd: effectiveCwd,
@@ -1020,8 +1026,24 @@ export async function resumeAgyAgent(
 			graceTurns: 0,
 		});
 
-		return { text: outcome.responseText, failure: outcome.failure };
-	} finally {
+		// An ABORTED run writes no sidecar, so its continuation is the first chance to
+		// record the conversation. Without this the next reopen has no id at all and
+		// silently starts over — the same loss the reopen fix addressed from the other
+		// side.
+		const sidecarPath = session.sessionManager.getSessionFile();
+		if (sidecarPath && session.conversationId && !outcome.aborted) {
+			writeSidecar(sidecarPath, {
+				type: SIDECAR_TYPE,
+				agyConversationId: session.conversationId,
+				model: session.model.id,
+				cwd: session.sessionManager.getCwd(),
+				...(session.systemPrompt
+					? { systemPrompt: session.systemPrompt }
+					: {}),
+			});
+		}
+
+		return { text: outcome.responseText, failure: outcome.failure };	} finally {
 		workspace.cleanup();
 		// Back to settled, as `runAgyAgent` leaves it, so the next resume re-opens
 		// explicitly rather than relying on a stale flag.

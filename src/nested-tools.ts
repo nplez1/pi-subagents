@@ -17,7 +17,7 @@ import {
   resolveTypeIn,
 } from "./agent-types.js";
 import { loadCustomAgents } from "./custom-agents.js";
-import { isolationParam, resolveAgentInvocationConfig } from "./invocation-config.js";
+import { isolationParam, modelOverrideDescription, resolveAgentInvocationConfig } from "./invocation-config.js";
 import { resolvePinnedModel } from "./model-resolver.js";
 import { checkModelScope } from "./model-scope.js";
 import {
@@ -174,7 +174,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
       subagent_type: Type.Optional(
         Type.String({ description: `Allowed nested agent type. Available: ${availableIn(loadRegistry()).join(", ") || "none"}. Omit it only when exactly one type is allowed — that one is then used — or the call is refused with the list.` }),
       ),
-      model: Type.Optional(Type.String({ description: "Optional provider/model override." })),
+      model: Type.Optional(Type.String({ description: modelOverrideDescription(context.configCwd) })),
       thinking: Type.Optional(Type.String({ description: "Optional thinking level." })),
       run_in_background: Type.Optional(
         Type.Boolean({

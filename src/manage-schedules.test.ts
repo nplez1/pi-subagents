@@ -21,6 +21,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import extension from "./index.js";
 import { LIVE_CREATE, LIVE_LIST, LIVE_REMOVE, LIVE_RUN, LIVE_UPDATE } from "./schedule-live-rpc.js";
 
+// The machine's own `~/.pi/agent/subagents.json` must not decide what these cases
+// assert: with the real one, an `agentOverrides` entry for general-purpose broke
+// "fires one now without disarming its schedule" — a failure that looked
+// pre-existing for weeks and is 20/20 with the agent dir isolated.
+process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "schedules-agentdir-"));
+
 type LiveJob = {
   id: string;
   prompt: string;

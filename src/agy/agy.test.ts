@@ -1645,6 +1645,34 @@ describe("Antigravity persistence", () => {
 		expect(readAgySidecar(path)?.systemPrompt).toBe(systemPrompt);
 	});
 
+	it("writes the sidecar a continuation was missing", async () => {
+		// An aborted run writes none, so a resume is the first chance to record the
+		// conversation; without it the next reopen has no id and starts over.
+		const path = join(workDir, "never-written.json");
+		const session = new AgySession({
+			messages: [],
+			model: createAgyModel("agy/neon"),
+			cwd: workDir,
+			sessionFile: path,
+			conversationId: "11111111-2222-3333-4444-555555555555",
+			systemPrompt: "# Instructions\nstay read-only",
+			persisted: true,
+		});
+		expect(existsSync(path)).toBe(false);
+		process.env.FAKE_AGY_SCENARIO = "resume";
+		try {
+			const continued = await resumeAgyAgent(session, "carry on");
+			expect(continued.failure).toBeUndefined();
+			expect(readAgySidecar(path)?.agyConversationId).toBe(
+				"11111111-2222-3333-4444-555555555555",
+			);
+			// The instructions travel with it, so a later reopen restores them.
+			expect(readAgySidecar(path)?.systemPrompt).toContain("stay read-only");
+		} finally {
+			rmSync(path, { force: true });
+		}
+	});
+
 	it("refuses to resume a run that was never persisted", async () => {
 		const { result } = await run("basic");
 		const session = result.session as unknown as AgySession;

@@ -43,7 +43,7 @@ import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.js";
 import { loadCustomAgents } from "./custom-agents.js";
 import { formatSpan } from "./duration.js";
 import { GroupJoinManager } from "./group-join.js";
-import { isolationParam, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
+import { externalModelPrefixes, isolationParam, modelOverrideDescription, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
 import { runMentionClone } from "./mention-clone.js";
 import { describeModel, type ModelRegistry, registryHasAgyProvider, registryHasClaudeProvider, resolveModel, resolvePinnedModel } from "./model-resolver.js";
@@ -1509,7 +1509,7 @@ If the target is already known, use a direct tool — \`read\` for a known path,
 - Use stop_subagent to stop an agent that is hung, looping, or no longer needed — or a whole workflow run by its \`wf_\` ID. It acts immediately; do not ask the user to kill it.
 - Clearly tell the agent whether you expect it to write code or just to do research (search, file reads, etc.), since it is not aware of the user's intent.
 - If an agent's description says it should be used proactively, try to use it without the user having to ask for it first.
-- Use model to specify a different model (as "provider/modelId", or fuzzy e.g. "haiku", "sonnet").
+- Use model to specify a different model (as "provider/modelId", or fuzzy e.g. "haiku", "sonnet")${externalModelPrefixes() ? `; an external CLI by prefix: ${externalModelPrefixes()}` : ""}.
 - Use thinking to control extended thinking level.
 - Use inherit_context if the agent needs the parent conversation history.${isolationGuideline}
 
@@ -1607,8 +1607,7 @@ Terse command-style prompts produce shallow, generic work.
       ),
       model: Type.Optional(
         Type.String({
-          description:
-            'Optional model override. Accepts "provider/modelId" or fuzzy name (e.g. "haiku", "sonnet"). Omit to use the agent type\'s default.',
+          description: modelOverrideDescription(),
         }),
       ),
       thinking: Type.Optional(
@@ -3429,7 +3428,7 @@ Terse command-style prompts produce shallow, generic work.
         Type.String({ description: "Cold jobs only: which agent type each fire runs as. Omit for the general-purpose default." }),
       ),
       model: Type.Optional(
-        Type.String({ description: "Cold jobs only: model for each fire (\"provider/modelId\" or a fuzzy name). Omit to inherit." }),
+        Type.String({ description: `Cold jobs only: model for each fire ("provider/modelId" or a fuzzy name${externalModelPrefixes() ? `, or an external CLI by prefix: ${externalModelPrefixes()}` : ""}). Omit to inherit.` }),
       ),
       thinking: Type.Optional(
         // Enum rather than a free string: the scheduler validates on the way in,
@@ -4735,7 +4734,7 @@ The file format is a markdown file with YAML frontmatter and a system prompt bod
 description: <one-line description shown in UI>
 color: <optional agent name badge color: red, blue, green, yellow, purple, orange, pink, cyan, an Agency Agents alias, or quoted "#RRGGBB">
 tools: <comma-separated built-in tools: read, bash, edit, write, grep, find, ls. Use "none" for no tools. Omit for all tools>
-model: <optional model as "provider/modelId", e.g. "anthropic/claude-haiku-4-5". Omit to inherit parent model>
+model: <optional model as "provider/modelId", e.g. "anthropic/claude-haiku-4-5", or an external CLI by prefix${externalModelPrefixes() ? ` (${externalModelPrefixes()})` : ""}. Omit to inherit parent model>
 thinking: <optional thinking level: ${THINKING_LEVELS.join(", ")}. Omit to inherit>
 max_turns: <optional max agentic turns. 0 or omit for unlimited (default)>
 prompt_mode: <"replace" (body IS the full system prompt) or "append" (body is appended to default prompt). Default: replace>

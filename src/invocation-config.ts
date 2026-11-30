@@ -1,5 +1,7 @@
 import { Type } from "@sinclair/typebox";
+import { AGY_MODEL_ALIAS_NAMES, isAgyEnabled } from "./agy/model.js";
 import { isFilePin } from "./agent-overrides.js";
+import { CLAUDE_CODE_MODEL_ALIASES, isClaudeCodeEnabled } from "./claude-code/model.js";
 import type { AgentConfig, IsolationMode, JoinMode, ThinkingLevel } from "./types.js";
 
 /**
@@ -183,4 +185,59 @@ export function resolveAgentInvocationConfig(
 
 export function resolveJoinMode(defaultJoinMode: JoinMode, runInBackground: boolean): JoinMode | undefined {
   return runInBackground ? defaultJoinMode : undefined;
+}
+
+/**
+ * The external CLIs a model request can address, as `prefix/<alias|…>`, or "" when
+ * both are switched off.
+ *
+ * Lives here because three parameter descriptions need it — the `Agent` tool, the
+ * nested delegation tool and the scheduler — and the aliases come from the two
+ * model modules rather than being retyped: the hand-written list had already
+ * drifted (`claude/haiku` exists and was missing).
+ */
+export function externalModelPrefixes(cwd?: string): string {
+  const external: string[] = [];
+  if (isClaudeCodeEnabled(cwd)) {
+    external.push(`\`claude/<${CLAUDE_CODE_MODEL_ALIASES.join("|")}>\` (Claude Code CLI)`);
+  }
+  if (isAgyEnabled(cwd)) {
+    external.push(`\`agy/<${AGY_MODEL_ALIAS_NAMES.join("|")}>\` (Antigravity CLI)`);
+  }
+  return external.join(", ");
+}
+
+/**
+ * The `model` parameter, for every place a caller can name one.
+ *
+ * It used to read only `"provider/modelId" or fuzzy name (e.g. "haiku", "sonnet")`.
+ * That is true of every model pi serves and says nothing about `claude/*` or
+ * `agy/*`, so "have Neon review this" gave the model no route to `agy/neon`: in a
+ * recorded session it loaded the orchestration skill, took "have X review this" to
+ * mean an Orca worker, and reached for the Antigravity app through orca-np instead
+ * of spawning a subagent. The prefix IS the addressing scheme, so it is spelled
+ * out here, where every spawn reads it.
+ *
+ * Two details that are easy to get wrong:
+ *   - A switched-off backend is never named. The example sentence is gated on
+ *     `agy` specifically, not on "some external backend is on" — advertising
+ *     `agy/neon` on a machine that refuses it is the failure this text exists to
+ *     prevent.
+ *   - The string is fixed when the tool is registered, so a toggle takes effect on
+ *     the next pi session. A refusal at spawn time still catches a stale one.
+ *   - `cwd` decides which FILE answers the switch question, so callers pass the
+ *     scoped one they already have (`context.configCwd` for nested spawns). Left
+ *     implicit, a project `"agy": false` in `.pi/subagents.json` would be ignored
+ *     and the text would advertise a backend that project just disabled.
+ */
+export function modelOverrideDescription(cwd?: string): string {
+  const external = externalModelPrefixes(cwd);
+  const accepts = 'Optional model override. Accepts "provider/modelId" or fuzzy name (e.g. "haiku", "sonnet").';
+  if (!external) {
+    return `${accepts} Omit to use the agent type's default.`;
+  }
+  const example = isAgyEnabled(cwd)
+    ? ' "have Neon review this" means model `agy/neon`.'
+    : "";
+  return `${accepts} External CLIs are addressed by prefix: ${external}.${example} Omit to use the agent type's default.`;
 }

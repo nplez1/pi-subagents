@@ -10,6 +10,9 @@
  * nested tool's own narrower rule.
  */
 
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
 	ExtensionAPI,
 	ExtensionToolContext,
@@ -18,6 +21,15 @@ import type {
 import { Compile } from "typebox/compile";
 import { describe, expect, it } from "vitest";
 import extension from "./index.js";
+import { setAgyEnabled } from "./agy/model.js";
+import { setClaudeCodeEnabled } from "./claude-code/model.js";
+import { modelOverrideDescription } from "./invocation-config.js";
+
+// These cases describe a STATIC schema, so the machine's own settings must not
+// change the answer. On this machine an `agentOverrides` entry for general-purpose
+// in `~/.pi/agent/subagents.json` flipped one nested case ("uses the only allowed
+// type when one is allowed"); with the agent dir isolated the file is 8/8.
+process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "schema-agentdir-"));
 import { createNestedSubagentTools } from "./nested-tools.js";
 import type { AgentRecord } from "./types.js";
 
@@ -74,6 +86,49 @@ describe("Agent tool schema", () => {
 		expect(schema.properties.subagent_type?.description).toContain(
 			"Omit it to use general-purpose",
 		);
+	});
+
+	it("advertises the same model guidance the shared builder produces", () => {
+		// The description is built once, at registration, from live settings; the
+		// builder's own cases are pinned below against the builder directly, so this
+		// stays a wiring check rather than an ambient one.
+		const schema = tool.parameters as {
+			properties: Record<string, { description?: string }>;
+		};
+		expect(schema.properties.model?.description).toBe(
+			modelOverrideDescription(),
+		);
+	});
+
+	it("names the external backends, and drops one that is switched off", () => {
+		// A recorded session read "have Neon review this", found only "provider/modelId
+		// or fuzzy name (e.g. haiku, sonnet)", took the orchestration skill's "have X
+		// review this" rule to mean an Orca worker, and reached for the Antigravity app
+		// through orca-np instead of spawning `agy/neon`.
+		try {
+			setClaudeCodeEnabled(true);
+			setAgyEnabled(true);
+			const both = modelOverrideDescription();
+			// The alias lists come from the model modules; `haiku` was missing from the
+			// hand-written copy.
+			expect(both).toContain("claude/<opus|sonnet|fable|haiku>");
+			expect(both).toContain("agy/<neon|carbon|hydrogen|opus|sonnet>");
+			expect(both).toContain('"have Neon review this" means model `agy/neon`');
+
+			// A switched-off backend must not be advertised. With `agy: false` the text
+			// still named agy/neon, because the example was gated on "any external
+			// backend is on" rather than on agy itself.
+			setAgyEnabled(false);
+			const noAgy = modelOverrideDescription();
+			expect(noAgy).toContain("claude/<opus|sonnet|fable|haiku>");
+			expect(noAgy).not.toContain("agy/");
+
+			setClaudeCodeEnabled(false);
+			expect(modelOverrideDescription()).not.toContain("External CLIs");
+		} finally {
+			setAgyEnabled(undefined);
+			setClaudeCodeEnabled(undefined);
+		}
 	});
 });
 
