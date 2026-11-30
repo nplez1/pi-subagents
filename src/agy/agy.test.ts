@@ -72,7 +72,7 @@ import {
 	withoutAgyDisallowedTools,
 } from "./tools.js";
 import { AgyMessageTranslator } from "./translate.js";
-import { toAgyDialect } from "./dialect.js";
+import { toAgyDialect, withoutActiveAgentTag } from "./dialect.js";
 import { createAgyWorkspace } from "./workspace.js";
 import { withoutPiAgentDirInstructions } from "./context-files.js";
 
@@ -878,12 +878,10 @@ describe("the generated Antigravity workspace", () => {
 
 // ─── The prompt dialect ─────────────────────────────────────────────────────
 
-describe("rewriting a pi prompt into the CLI's dialect", () => {
-	// Trimmed from a captured `agy` run of the Explore agent: the shapes below are
-	// the ones that actually reached the CLI, not invented ones.
-	const exploreLike = `<active_agent name="Explore"/>
-
-# CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS
+describe("rewriting an agent's text into the CLI's dialect", () => {
+	// Trimmed from the shipped Explore body: the shapes below are the ones that
+	// actually reached the CLI, not invented ones.
+	const exploreLike = `# CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS
 Your role is EXCLUSIVELY to search and analyze existing code. You do NOT have access to file editing tools.
 
 # Tool Usage
@@ -902,14 +900,51 @@ Mode (\`REPL\`), which is off by default.
 - Use absolute file paths in all references
 `;
 
-	it("drops what cannot apply here, heading and all", () => {
+	it("drops a sandbox section, heading and all", () => {
 		const out = toAgyDialect(exploreLike);
-		expect(out).not.toContain("<active_agent");
 		expect(out).not.toContain("codemode");
 		expect(out).not.toContain("Claude Code");
 		expect(out).not.toContain("REPL");
 		// A heading with its body deleted would be an instruction with no content.
 		expect(out).not.toContain("# Search in one codemode script");
+	});
+
+	it("drops a codemode list item but keeps the section around it", () => {
+		// The case inside the shipped Plan body: `# Tool Usage` holds both the
+		// read-only rules (which apply) and the codemode sweep (which cannot).
+		const planLike = `# Tool Usage
+- Use Bash ONLY for read-only operations
+- Batch a sweep into one \`codemode\` script (only when that tool is present: the Claude Code
+  backend has none unless its experimental Code Mode is on, so combine the sweep).
+- Never run a program through bash: no \`python3 -c\`, no \`node -e\`, no
+  \`jq\`/\`sed\`/\`awk\` pipeline standing in for logic. That is a \`codemode\` script.
+
+# Output Format
+- Use absolute file paths
+`;
+		const out = toAgyDialect(planLike);
+		expect(out).toContain("# Tool Usage");
+		expect(out).toContain("Use run_command ONLY for read-only operations");
+		expect(out).toContain("# Output Format");
+		// The item and its wrapped continuation both go.
+		expect(out).not.toContain("codemode");
+		expect(out).not.toContain("Claude Code");
+		expect(out).not.toContain("this tool is present");
+		expect(out).not.toContain("program through bash");
+		// The word can ride on a continuation line; the whole item has to go.
+		expect(out).not.toContain("standing in for logic");
+	});
+
+	it("leaves prose about another harness alone", () => {
+		// A shipped agent's instructions happen to be about Claude Code plugins. An
+		// earlier version dropped any block mentioning it and zeroed that agent's whole
+		// body — an author's subject matter is not ours to rewrite.
+		const designer = `# Role
+You review Claude Code plugins for correctness.\n\n# Method
+Read the manifest.`;
+		const out = toAgyDialect(designer);
+		expect(out).toContain("You review Claude Code plugins");
+		expect(out).toContain("# Method");
 	});
 
 	it("names the components this CLI actually exposes", () => {
@@ -932,9 +967,23 @@ Mode (\`REPL\`), which is off by default.
 	it("keeps what still applies, and is idempotent", () => {
 		const out = toAgyDialect(exploreLike);
 		expect(out).toContain("# CRITICAL: READ-ONLY MODE");
+		expect(out).toContain("# Tool Usage");
 		expect(out).toContain("# Output");
 		expect(out).toContain("Use absolute file paths");
 		expect(toAgyDialect(out)).toBe(out);
+	});
+
+	it("strips the marker from the assembled prompt, not from the agent text", () => {
+		const assembled = `<active_agent name="Explore"/>\n\n# Role\nReview.`;
+		expect(withoutActiveAgentTag(assembled)).toBe("# Role\nReview.");
+		// Append mode puts the marker AFTER the inherited prefix, so a start-anchored
+		// strip left it mid-prompt — found by capturing a real prompt.
+		const appended = `# Inherited\nRules here.\n\n<active_agent name="general-purpose"/>\n\n# Environment\ncwd`;
+		expect(withoutActiveAgentTag(appended)).toBe(
+			"# Inherited\nRules here.\n\n# Environment\ncwd",
+		);
+		// Nothing to strip, nothing changed.
+		expect(withoutActiveAgentTag("# Role\nReview.")).toBe("# Role\nReview.");
 	});
 });
 
@@ -1396,10 +1445,30 @@ describe("running a subagent on the agy CLI", () => {
 	});
 
 	it("returns structured output when a schema was asked for", async () => {
-		const { result } = await run("structured", {
-			structuredOutput: { schema: { type: "object", properties: {} } } as never,
-		});
-		expect(result.structuredJson).toBe('{"count":2}');
+		// The fake answers the object regardless, so assert the two things the real
+		// decision consists of: the schema really reaches the argv, and the instructions
+		// still travel in the workspace (they used to be spliced into the user turn
+		// because `--agent` and `--json-schema` could not compose).
+		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
+		try {
+			const { result } = await run("structured", {
+				structuredOutput: {
+					schema: { type: "object", properties: { count: { type: "number" } } },
+				} as never,
+			});
+			expect(result.structuredJson).toBe('{"count":2}');
+			const capture = readCapture();
+			expect(capture.argv[capture.argv.indexOf("--json-schema") + 1]).toContain(
+				'"count"',
+			);
+			const agentsMd = capture.workspace?.["AGENTS.md"] ?? "";
+			expect(agentsMd).toContain("## Tool policy");
+			// A schema is enforced through the CLI's own `finish` tool, so a policy that
+			// forbade every other tool would forbid the one call that ends the run.
+			expect(agentsMd).toContain("`finish`");
+		} finally {
+			delete process.env.FAKE_AGY_CAPTURE_FILE;
+		}
 	});
 
 	it("surfaces a CLI that cannot start", async () => {
@@ -1511,7 +1580,10 @@ describe("Antigravity persistence", () => {
 			expect(capture.argv[capture.argv.indexOf("--conversation") + 1]).toBe(
 				"11111111-2222-3333-4444-555555555555",
 			);
-			// The conversation keeps the system prompt it was created with.
+			// The instructions travel in the workspace, which a resume re-creates: a
+			// context file is read per run, so the sidecar carries the text and the
+			// continuation is handed the same instructions.
+			expect(capture.workspace?.["AGENTS.md"]).toContain("## Tool policy");
 			expect(capture.argv).not.toContain("--agent");
 			expect(capture.argv[capture.argv.indexOf("--model") + 1]).toBe(
 				"gemini-4-neon",
@@ -1519,6 +1591,58 @@ describe("Antigravity persistence", () => {
 		} finally {
 			delete process.env.FAKE_AGY_CAPTURE_FILE;
 		}
+	});
+
+	it("reopening a sidecar continues THAT conversation", async () => {
+		// The `@agent-<name>` path: a NEW run handed the old sidecar. Without the id
+		// the CLI starts a different conversation and the sidecar write forgets the old
+		// one — a silent data loss that no other test covered.
+		const { result } = await run("basic", {}, { persistSession: true });
+		const session = result.session as unknown as AgySession;
+		const sidecarPath = session.sessionManager.getSessionFile() as string;
+		const original = readAgySidecar(sidecarPath)?.agyConversationId;
+		expect(original).toBe("11111111-2222-3333-4444-555555555555");
+		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
+		try {
+			const reopened = await runAgyAgent(
+				makeCtx(workDir),
+				"general-purpose",
+				"pick up where we left off",
+				makeOptions(),
+				{
+					graceTurns: 5,
+					persistSession: true,
+					resumeSessionFile: sidecarPath,
+				},
+			);
+			expect(reopened.failure).toBeUndefined();
+			const capture = readCapture();
+			expect(capture.argv[capture.argv.indexOf("--conversation") + 1]).toBe(
+				original,
+			);
+			expect(readAgySidecar(sidecarPath)?.agyConversationId).toBe(original);
+		} finally {
+			delete process.env.FAKE_AGY_CAPTURE_FILE;
+		}
+	});
+
+	it("reads a sidecar that outgrew the 64 KB probe", () => {
+		// The sidecar now carries the run's instructions, so a preloaded skill can push
+		// it past the probe. Parsing only the prefix failed on truncated JSON and lost
+		// the resume with no error.
+		const systemPrompt = `# Instructions\n${"a detail line\n".repeat(6000)}`;
+		const payload = JSON.stringify({
+			type: "pi-subagents:agy-session",
+			agyConversationId: "big-one",
+			model: "neon",
+			cwd: workDir,
+			systemPrompt,
+		});
+		expect(Buffer.byteLength(payload)).toBeGreaterThan(64 * 1024);
+		const path = join(workDir, "big-sidecar.json");
+		writeFileSync(path, payload, "utf-8");
+		expect(readAgySidecar(path)?.agyConversationId).toBe("big-one");
+		expect(readAgySidecar(path)?.systemPrompt).toBe(systemPrompt);
 	});
 
 	it("refuses to resume a run that was never persisted", async () => {

@@ -64,6 +64,7 @@ import {
 	closeSync,
 	mkdirSync,
 	openSync,
+	readFileSync,
 	readSync,
 	writeFileSync,
 } from "node:fs";
@@ -86,7 +87,7 @@ import { buildAgentPrompt, type PromptExtras } from "../prompts.js";
 import { preloadSkills } from "../skill-loader.js";
 import type { SubagentType } from "../types.js";
 import { AGY_BRIDGE, agyLoadedInstructionFiles, withoutPiAgentDirInstructions } from "./context-files.js";
-import { toAgyDialect } from "./dialect.js";
+import { toAgyDialect, withoutActiveAgentTag } from "./dialect.js";
 import { resolveAgyModel } from "./model.js";
 import {
 	type AgyResultPayload,
@@ -220,12 +221,19 @@ export function buildAgyArgs(args: {
 export function buildAgentsMd(
 	systemPrompt: string,
 	allowedTools: readonly string[],
+	options: { schema?: boolean } = {},
 ): string {
+	// A schema is enforced through the CLI's own `finish` tool, so a run with one has
+	// to be allowed to call it: "do not call any other tool" otherwise forbids the
+	// one call that ends the run correctly.
+	const finish = options.schema
+		? " The one exception is `finish`, which returns your final answer."
+		: "";
 	const policy = allowedTools.length
 		? `You may use only these Antigravity components: ${allowedTools.join(
 				", ",
-			)}. Do not call any other tool, and do not attempt an action these cannot express.`
-		: "You have no Antigravity components available. Do not read, modify or run anything; work from what you are told.";
+			)}. Do not call any other tool, and do not attempt an action these cannot express.${finish}`
+		: `You have no Antigravity components available. Do not read, modify or run anything; work from what you are told.${finish}`;
 	return [systemPrompt.trim(), "", "## Tool policy", "", policy, ""].join("\n");
 }
 
@@ -262,6 +270,9 @@ interface AgySessionSidecar {
  * object, so the first 64 KB settle it either way.
  */
 const SIDECAR_PROBE_BYTES = 64 * 1024;
+
+/** The marker that identifies a sidecar, and its `type` field. */
+const SIDECAR_TYPE = "pi-subagents:agy-session";
 
 /** Read at most `SIDECAR_PROBE_BYTES` from the start of a file. */
 function readPrefix(path: string): string | undefined {
@@ -301,8 +312,13 @@ export function readAgySidecar(path: string): AgySessionSidecar | undefined {
 	try {
 		const prefix = readPrefix(path);
 		if (prefix === undefined) return undefined;
-		const parsed = JSON.parse(prefix) as AgySessionSidecar;
-		if (parsed?.type !== "pi-subagents:agy-session") return undefined;
+		// A sidecar now carries the run's instructions, so it can outgrow the probe and
+		// a prefix parse would fail on truncated JSON — quietly losing resume. Sniff the
+		// type from the prefix, then read the whole file. A pi transcript (the usual
+		// caller on the pi path) never matches and stays bounded by the probe.
+		const text = prefix.includes(SIDECAR_TYPE) ? readFileSync(path, "utf-8") : prefix;
+		const parsed = JSON.parse(text) as AgySessionSidecar;
+		if (parsed?.type !== SIDECAR_TYPE) return undefined;
 		return typeof parsed.agyConversationId === "string" &&
 			parsed.agyConversationId
 			? parsed
@@ -681,9 +697,15 @@ export async function runAgyAgent(
 	// gets it in the prompt or in the repository, like any script would.
 
 	let systemPrompt: string;
+	// The dialect applies to the AGENT's own text, never to the assembled prompt:
+	// rewriting inherited or project text is not ours to do (see `dialect.ts`).
+	const withDialect = <T extends { systemPrompt?: string }>(config: T): T => ({
+		...config,
+		systemPrompt: toAgyDialect(config.systemPrompt ?? ""),
+	});
 	if (agentConfig) {
 		systemPrompt = buildAgentPrompt(
-			agentConfig,
+			withDialect(agentConfig),
 			effectiveCwd,
 			env,
 			parentSystemPrompt,
@@ -696,7 +718,7 @@ export async function runAgyAgent(
 				`No fallback config available for unknown type "${type}"`,
 			);
 		systemPrompt = buildAgentPrompt(
-			{ ...fallback, name: type },
+			withDialect({ ...fallback, name: type }),
 			effectiveCwd,
 			env,
 			parentSystemPrompt,
@@ -704,10 +726,8 @@ export async function runAgyAgent(
 		);
 	}
 
-	// Speak this CLI's vocabulary (see `dialect.ts`): the agent definitions are
-	// written for pi and name tools this backend does not expose, so the text is
-	// rewritten rather than sent as-is.
-	systemPrompt = toAgyDialect(systemPrompt);
+	// The marker is pi's contract with its own extensions; this CLI has none.
+	systemPrompt = withoutActiveAgentTag(systemPrompt);
 
 	// Report the same frontmatter mistakes the pi path reports, so a typo'd `tools:`
 	// entry is no quieter just because the backend differs. Antigravity has no tool
@@ -778,12 +798,31 @@ export async function runAgyAgent(
 		agentConfig?.disallowedTools,
 	);
 
+	// The instructions travel as the workspace's `AGENTS.md`, and the same workspace
+	// carries the steer hook. Both are per-run configuration, removed in the
+	// `finally` below.
+	//
+	// A structured-output run used to be the exception: `--agent` and `--json-schema`
+	// did not compose, because a Custom Agent is never offered the `finish` tool that
+	// enforces a schema. The default agent has no such conflict, so the schema and
+	// the instructions now coexist and the `<system_instructions>` splice that used
+	// to carry the prompt in the user turn is gone with it.
+	const agentsMd = buildAgentsMd(systemPrompt, allowedTools, {
+		schema: options.structuredOutput !== undefined,
+	});
+
 	const session = new AgySession({
 		messages: translator.messages,
 		model,
 		cwd: effectiveCwd,
 		sessionFile: sidecarPath,
 		thinkingLevel,
+		// Reopening a sidecar continues THAT conversation: without the id the CLI
+		// starts a new one and the write below overwrites the old record.
+		conversationId: resumeSidecar?.agyConversationId,
+		// Kept on the session as well as the sidecar: an aborted run writes no
+		// sidecar, and a resume must still be handed the instructions.
+		systemPrompt: agentsMd,
 		// Having a sidecar path IS being resumable: the sidecar is the record this
 		// extension needs to reopen the conversation later.
 		persisted: Boolean(sidecarPath),
@@ -805,13 +844,6 @@ export async function runAgyAgent(
 	// The instructions travel as the workspace's `AGENTS.md`, and the same workspace
 	// carries the steer hook. Both are per-run configuration, removed in the
 	// `finally` below.
-	//
-	// A structured-output run used to be the exception: `--agent` and `--json-schema`
-	// did not compose, because a Custom Agent is never offered the `finish` tool that
-	// enforces a schema. The default agent has no such conflict, so the schema and
-	// the instructions now coexist and the `<system_instructions>` splice that used
-	// to carry the prompt in the user turn is gone with it.
-	const agentsMd = buildAgentsMd(systemPrompt, allowedTools);
 	const workspace = createAgyWorkspace({
 		runId: randomUUID(),
 		systemPrompt: agentsMd,
@@ -827,6 +859,8 @@ export async function runAgyAgent(
 				modelSpec: model.id,
 				thinkingLevel,
 				workspaceDir: workspace.dir,
+				// A reopened sidecar continues its own conversation.
+				conversationId: resumeSidecar?.agyConversationId,
 				jsonSchema: options.structuredOutput
 					? JSON.stringify(options.structuredOutput.schema)
 					: undefined,
@@ -926,7 +960,9 @@ export async function resumeAgyAgent(
 	}
 
 	// A resumed run re-spawns the process but reuses the SESSION, so event delivery
-	// has to be turned back on and the tool policy rebuilt.
+	// has to be turned back on — and the instructions are written again from the
+	// sidecar, because a context file is read per run rather than kept by the
+	// conversation.
 	session.reopen();
 
 	const translator = new AgyMessageTranslator(
@@ -950,11 +986,14 @@ export async function resumeAgyAgent(
 	// Always materialised: the workspace carries the steer hook, and it also carries
 	// the instructions, which a context file does not keep across runs.
 	const sidecarFile = session.sessionManager.getSessionFile();
+	const fromSidecar = sidecarFile
+		? readAgySidecar(sidecarFile)?.systemPrompt
+		: undefined;
 	const workspace = createAgyWorkspace({
 		runId: randomUUID(),
-		systemPrompt: sidecarFile
-			? readAgySidecar(sidecarFile)?.systemPrompt
-			: undefined,
+		// The sidecar is the durable record; the session's own copy covers a run whose
+		// sidecar was never written, which is exactly what an abort leaves behind.
+		systemPrompt: fromSidecar ?? session.systemPrompt,
 	});
 
 	try {

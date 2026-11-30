@@ -216,8 +216,7 @@ function namesEveryPiBuiltin(declared: readonly string[]): boolean {
 }
 
 /**
- * The `tools:` list a generated Custom Agent should carry, i.e. exactly what this
- * agent may call.
+ * The components an agent declared, as the advisory list `AGENTS.md` states.
  *
  * `undefined` means the agent declared nothing, which `parseToolsField` fills with
  * every pi built-in — indistinguishable from `tools: *`. Either way the agent asked
@@ -226,9 +225,11 @@ function namesEveryPiBuiltin(declared: readonly string[]): boolean {
  * shell work.
  *
  * An empty result is `tools: none`, or a list naming only tools neither side knows.
- * It is returned as `[]` and written as `tools: []`, which the CLI honours as "no
- * components but the always-present ones" (probed: the model then has only
- * `manage_task`) — the same thing pi grants for a list that matches nothing.
+ * It stays `[]` here and `AGENTS.md` describes it as having no components at all.
+ * This used to be written as an agent file's `tools: []`, which the CLI honoured as
+ * "nothing but the always-registered `manage_task`" (probed) — the same thing pi
+ * grants for a list that matches nothing. That frontmatter is the 4x billing path
+ * now, so the list is advice rather than a boundary (see `workspace.ts`).
  */
 export function agyToolAllowList(
 	declaredToolNames: string[] | undefined,

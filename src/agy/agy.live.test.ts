@@ -121,7 +121,7 @@ describe.skipIf(!live)("runAgyAgent (live CLI)", () => {
 
 		const messages = messagesOf(result);
 		// The prompt is index 0, and the system prompt is NOT in the transcript: it
-		// travelled as a generated Custom Agent.
+		// travelled as the workspace's `AGENTS.md`.
 		expect(messages[0].role).toBe("user");
 		expect(messages[0].content).toBe(
 			"Reply with exactly the single word: PONG",

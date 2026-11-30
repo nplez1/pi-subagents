@@ -1,54 +1,54 @@
 /**
- * agy/dialect.ts — an agent prompt rewritten into words the `agy` CLI can act on.
+ * agy/dialect.ts — an agent's own instructions, rewritten into words the `agy`
+ * CLI can act on.
  *
- * The agent definitions this backend runs were written for pi. They name pi's
- * tools (`read`, `grep`, `find`, `bash`), they describe pi's `codemode` sandbox,
- * and one of them explains when *Claude Code* exposes a REPL. Sent verbatim to
- * Antigravity that text is both wrong and conspicuous:
+ * The agent definitions were written for pi. They name pi's tools (`read`,
+ * `grep`, `find`, `bash`), they describe pi's `codemode` sandbox, and one of them
+ * explains when *Claude Code* exposes a REPL. Sent verbatim to Antigravity that
+ * text is both wrong and conspicuous:
  *
  *   - **Wrong.** An `agy` run has none of those tools: `read` is `read_file`, and
  *     `grep`/`find`/`ls` are `run_command` (`find_by_name`, `grep_search` and
  *     `list_dir` are deprecated no-op stubs). "Use the grep tool" therefore asks
- *     the model for something that does not exist, and it will either stall or
- *     guess.
+ *     the model for something that does not exist.
  *   - **Conspicuous.** It describes a third-party harness, to the provider's own
  *     model.
  *
- * So the prompt is rewritten before it reaches the run's `AGENTS.md`. This is
- * presentation, not disguise: nothing here claims a CI runner, invents headers or
- * hides who is calling. It removes what would be nonsense on this CLI and says the
- * same thing in the CLI's vocabulary — which is also how a hand-written `agy -p`
- * prompt reads.
+ * ## What this must never touch
  *
- * Two rules keep it honest and maintainable:
+ * Only the AGENT's text is passed in — `AGENT_CONFIG.systemPrompt`, before the
+ * prompt is assembled. Not the environment block, not the inherited project
+ * context, not skills, not memory, not the worktree/workflow wrappers. An earlier
+ * version ran over the whole assembled prompt and dropped any markdown block
+ * mentioning `codemode` or Claude Code, which deleted a shipped agent's entire
+ * body (its instructions happen to be about Claude Code plugins), took the
+ * environment block with it when a context file mentioned either word, and cut a
+ * `# Tool Usage` section in half. User and project text is not ours to rewrite;
+ * if it mentions another harness, that is the author's business.
  *
- *   - **Sections are dropped wholesale, never rewritten.** A block that talks
- *     about `codemode` or Claude Code's REPL cannot be salvaged into something
- *     true on this CLI, so keeping its heading and deleting its body is the only
- *     option that does not invent instructions.
- *   - **Only wordings that were actually seen are mapped.** Each replacement
- *     below exists because that exact sentence appears in a shipped agent
- *     definition; there is no general "rename every tool" pass, because prose
- *     about tools is not machine-translatable and a wrong guess is worse than the
- *     original text.
+ * ## The three rules, in order
+ *
+ *   1. **A section whose HEADING is about `codemode`** is dropped whole — heading,
+ *      body and all. Keeping the heading and deleting the body would leave an
+ *      instruction with no content.
+ *   2. **A list item that mentions `codemode`/Claude Code/REPL** is dropped, with
+ *      its indented continuation lines. Those items describe a sandbox this CLI
+ *      does not have, and unlike a heading they sit inside sections that otherwise
+ *      apply (`# Tool Usage` also holds the read-only rules).
+ *   3. **Known sentences are rewritten** — each one below exists because that
+ *      exact wording ships in an agent definition. There is no general
+ *      "rename every tool" pass, because prose about tools is not machine
+ *      translatable and a wrong guess is worse than the original text.
  */
 
-/**
- * A section this CLI cannot honour, matched case-insensitively against the whole
- * block (heading included).
- */
-const HARNESS_SECTION = /\bcodemode\b|Claude Code|\bREPL\b/;
+/** A heading that introduces a sandbox this CLI does not have. */
+const DROPPED_HEADING = /^#{1,6}[ \t]+.*\bcodemode\b/i;
 
-/**
- * Exact rewrites, applied after sections are dropped.
- *
- * The read-only line is the one that is not merely vocabulary: an agent definition
- * says it has no editing tools, which was true when `tools:` was enforced and is
- * false now that the CLI always has them (see the header of `workspace.ts`). It
- * becomes an instruction, which is what the run can actually rely on.
- */
+/** A list item about that sandbox: the item and its indented continuation. */
+const DROPPED_ITEM = /\bcodemode\b|Claude Code|\bREPL\b/;
+
+/** Exact rewrites, applied after the drops. */
 const REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
-	[/^<active_agent\b[^>]*\/>[ \t]*\n+/gm, ""],
 	[
 		/Use the find tool for file pattern matching \(NOT the bash find command\)/g,
 		"Use run_command for file pattern matching (`find` or `rg`)",
@@ -66,7 +66,16 @@ const REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
 		"Use run_command ONLY for read-only operations",
 	],
 	[
-		/You do NOT have access to file editing tools\./g,
+		// A plain sentence, not a list item, so rule 2 does not reach it.
+		/Use only read, bash, grep, find, ls, and `codemode`\./g,
+		"Use only read-only operations: reading files and running read-only commands.",
+	],
+	[
+		// Was true while the CLI enforced an agent file's `tools:`; it is not any
+		// more (see the header of `workspace.ts`), so it becomes an instruction. The
+		// shipped Plan body continues the sentence — "attempting to edit files will
+		// fail" — so that clause is consumed with it rather than left dangling.
+		/You do NOT have access to file editing tools(?:\s+—\s+attempting to edit files will fail)?\./g,
 		"You do not create, modify, delete, move or copy files.",
 	],
 ];
@@ -87,16 +96,86 @@ function blocks(text: string): string[] {
 	return out;
 }
 
+/** The indentation width of a line, counting a tab as four. */
+function indentOf(line: string): number {
+	let width = 0;
+	for (const char of line) {
+		if (char === " ") width++;
+		else if (char === "\t") width += 4;
+		else break;
+	}
+	return width;
+}
+
 /**
- * The prompt as this CLI should read it.
+ * Remove the list items that describe an absent sandbox, with their continuation
+ * lines. The match is against the WHOLE item: a wrapped bullet can carry the word
+ * only on its second line (`… no\n  jq/sed/awk pipeline … That is a codemode
+ * script.`), and matching the first line alone left those behind in the shipped
+ * Plan body.
  *
- * Idempotent, so applying it to an already-rewritten prompt is safe.
+ * A blank line ends an item unless more of it follows at deeper indentation, which
+ * is how a wrapped list item is written.
  */
-export function toAgyDialect(prompt: string): string {
-	const kept = blocks(prompt).filter((block) => !HARNESS_SECTION.test(block));
-	let out = kept.join("\n");
+function withoutSandboxItems(block: string): string {
+	const lines = block.split("\n");
+	const out: string[] = [];
+	let index = 0;
+	while (index < lines.length) {
+		const line = lines[index];
+		if (!/^\s*[-*][ \t]/.test(line)) {
+			out.push(line);
+			index++;
+			continue;
+		}
+		const base = indentOf(line);
+		let end = index + 1;
+		while (end < lines.length) {
+			const next = lines[end];
+			const blank = next.trim() === "";
+			if (!blank && indentOf(next) <= base) break;
+			// A blank line only belongs to the item when something deeper follows.
+			if (
+				blank &&
+				!(end + 1 < lines.length && indentOf(lines[end + 1]) > base)
+			) {
+				break;
+			}
+			end++;
+		}
+		const item = lines.slice(index, end);
+		if (!DROPPED_ITEM.test(item.join("\n"))) out.push(...item);
+		index = end;
+	}
+	return out.join("\n");
+}
+
+/**
+ * The agent's text as this CLI should read it. Idempotent, so applying it twice
+ * is safe.
+ */
+export function toAgyDialect(agentText: string): string {
+	const kept = blocks(agentText).filter((block) => {
+		const heading = block.split("\n")[0] ?? "";
+		return !DROPPED_HEADING.test(heading);
+	});
+	let out = kept.map(withoutSandboxItems).join("\n");
 	for (const [pattern, replacement] of REWRITES) {
 		out = out.replace(pattern, replacement);
 	}
 	return out.replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * The `<active_agent name="…"/>` marker `buildAgentPrompt` adds.
+ *
+ * It is a machine contract on the pi side — permission/policy extensions parse it
+ * out of a child's prompt — and meaningless to this CLI, which has no extensions to
+ * parse it. Line-anchored and global because the marker is NOT always first: in
+ * append mode it follows the inherited prefix (so that prefix stays a cacheable
+ * byte-for-byte match with the parent session), and a start-anchored strip left it
+ * sitting mid-prompt — found by capturing a real prompt, not by a unit test.
+ */
+export function withoutActiveAgentTag(prompt: string): string {
+	return prompt.replace(/^<active_agent\b[^>]*\/>[ \t]*\n+/gm, "");
 }

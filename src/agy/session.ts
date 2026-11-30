@@ -76,6 +76,14 @@ export class AgySession {
 	/** Antigravity's own conversation id, usable with `--conversation`. */
 	conversationId: string | undefined;
 	/**
+	 * The `AGENTS.md` this run was given.
+	 *
+	 * Held here as well as in the sidecar because an ABORTED run writes no sidecar
+	 * (its conversation is not worth reopening), yet the session stays resumable — and
+	 * a continuation without the instructions answered from its own judgement.
+	 */
+	systemPrompt?: string;
+	/**
 	 * Whether this run can be continued.
 	 *
 	 * Unlike a pi session — which resume reuses as a live object — an Antigravity
@@ -107,6 +115,7 @@ export class AgySession {
 		cwd: string;
 		sessionFile?: string;
 		conversationId?: string;
+		systemPrompt?: string;
 		thinkingLevel?: string;
 		persisted?: boolean;
 		hooks?: AgySessionHooks;
@@ -115,6 +124,7 @@ export class AgySession {
 		this.model = args.model;
 		this.thinkingLevel = args.thinkingLevel;
 		this.conversationId = args.conversationId;
+		this.systemPrompt = args.systemPrompt;
 		this.persisted = args.persisted ?? false;
 		this.hooks = args.hooks ?? {};
 		const cwd = args.cwd;

@@ -125,7 +125,7 @@ const STEER_HOOK_COMMAND = "sh pi-steer.sh";
  * and this backend's test matrix live; a Windows install runs hooks with `cmd /c`
  * and would find neither, so on Windows steering is inert. That is stated in the
  * README rather than papered over. The tool policy does NOT depend on this: it is
- * the agent file's `tools:` list, which is platform-neutral.
+ * text in the run's `AGENTS.md`, which is platform-neutral.
  */
 function hooksJson(): string {
 	return JSON.stringify(
@@ -151,12 +151,10 @@ function steerPayload(message: string): string {
 /**
  * Materialise a run's workspace.
  *
- * `systemPrompt` omitted means "do not write an agent file" — the resume path,
- * where the conversation already carries the prompt it was created with and
- * re-sending one would replace instructions the CLI is deliberately preserving.
- * Everything else is written either way: the steer channel and the tool policy are
- * per-invocation, so a continuation that dropped them would lose steering and hand
- * a restricted agent back the full tool set.
+ * `systemPrompt` omitted means nothing to write — the run has no instructions to
+ * carry (a sidecar from before the prompt was recorded). Everything else is always
+ * written: the steer channel is per-invocation, so a continuation that dropped it
+ * would lose steering.
  */
 export function createAgyWorkspace(args: {
 	/** Run id, used for the directory and the agent name so neither can collide. */
