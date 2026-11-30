@@ -1,5 +1,11 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { resolveAgentInvocationConfig } from "./invocation-config.js";
+import { setAgyEnabled } from "./agy/model.js";
+import { setClaudeCodeEnabled } from "./claude-code/model.js";
+import { resolveAgentInvocationConfig, workflowModelSpec } from "./invocation-config.js";
+import { fullWorkflowToolDescription } from "./workflow/tool-description.js";
 import type { AgentConfig } from "./types.js";
 
 function cfg(over: Partial<AgentConfig> = {}): AgentConfig {
@@ -104,5 +110,79 @@ describe("resolveAgentInvocationConfig thinking precedence", () => {
 			{ thinking: "max" },
 		);
 		expect(result.overridden?.thinking).toBeUndefined();
+	});
+});
+
+/**
+ * The `agent()` `model` clause of the `SubagentWorkflow` description.
+ *
+ * The description is registered once per session, so this text is the only place
+ * the model learns that a prefix addresses an external CLI at all. It shipped
+ * naming `agy/*` unconditionally, which taught a machine with `"agy": false` to
+ * reach for a backend that then refused the spawn — hence one test per switch.
+ */
+describe("workflowModelSpec", () => {
+	const dir = () => mkdtempSync(join(tmpdir(), "wf-modelspec-"));
+
+	it("offers only a provider model when both backends are off", () => {
+		setAgyEnabled(false);
+		setClaudeCodeEnabled(false);
+		try {
+			expect(workflowModelSpec(dir())).toBe('a provider model ("provider/modelId")');
+		} finally {
+			setAgyEnabled(undefined);
+			setClaudeCodeEnabled(undefined);
+		}
+	});
+
+	it("names no backend but still reads as one sentence", () => {
+		// The clause is interpolated mid-sentence, so it must not carry its own
+		// leading article or trailing punctuation that would double up.
+		setAgyEnabled(false);
+		setClaudeCodeEnabled(false);
+		try {
+			const clause = workflowModelSpec(dir());
+			expect(clause).not.toMatch(/agy|claude/);
+			expect(clause).not.toMatch(/[.;:]$/);
+		} finally {
+			setAgyEnabled(undefined);
+			setClaudeCodeEnabled(undefined);
+		}
+	});
+
+	it("advertises agy/* with its bare-name example when agy is on", () => {
+		setAgyEnabled(undefined);
+		setClaudeCodeEnabled(false);
+		try {
+			const clause = workflowModelSpec(dir());
+			expect(clause).toContain("`agy/<");
+			expect(clause).toContain('"have Neon review this" means `agy/neon`');
+			expect(clause).not.toContain("claude");
+		} finally {
+			setAgyEnabled(undefined);
+			setClaudeCodeEnabled(undefined);
+		}
+	});
+
+	it("is the clause the workflow description actually interpolates", () => {
+		// A rename on one side only would leave `{{modelSpec}}` verbatim in the
+		// registered description — a brace-filled sentence, not a broken build.
+		expect(fullWorkflowToolDescription).toContain("{{modelSpec}}");
+		expect(workflowModelSpec(dir())).not.toContain("{{");
+	});
+
+	it("never names agy when only the Claude Code backend is on", () => {
+		setAgyEnabled(false);
+		setClaudeCodeEnabled(undefined);
+		try {
+			const clause = workflowModelSpec(dir());
+			expect(clause).toContain("`claude/<");
+			expect(clause).not.toContain("agy");
+			// No bare-name form to illustrate, so the example must be absent.
+			expect(clause).not.toContain("Neon");
+		} finally {
+			setAgyEnabled(undefined);
+			setClaudeCodeEnabled(undefined);
+		}
 	});
 });

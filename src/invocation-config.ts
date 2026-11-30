@@ -241,3 +241,27 @@ export function modelOverrideDescription(cwd?: string): string {
     : "";
   return `${accepts} External CLIs are addressed by prefix: ${external}.${example} Omit to use the agent type's default.`;
 }
+
+/**
+ * The same rule as `modelOverrideDescription`, said in the `SubagentWorkflow`
+ * description's voice — the `agent()` `model` clause of that text.
+ *
+ * It is a function here, not a fixed string in `workflow/tool-description.ts`,
+ * for the reasons above: the description is registered once, the prefix list has
+ * to come from the two model modules rather than be retyped, and a backend that
+ * is switched off must never be named. Until this existed the workflow
+ * description advertised `agy/*` unconditionally, so a machine with
+ * `"agy": false` was told to reach for a backend that would refuse the spawn.
+ *
+ * The example sentence is still gated on `agy` alone: `claude/*` has no bare-name
+ * form to illustrate, and "have Neon review this" is the phrasing the directive
+ * it was written for uses.
+ */
+export function workflowModelSpec(cwd?: string): string {
+  const external = externalModelPrefixes(cwd);
+  if (!external) return 'a provider model ("provider/modelId")';
+  const example = isAgyEnabled(cwd)
+    ? '; "have Neon review this" means `agy/neon`'
+    : "";
+  return `a provider model ("provider/modelId") or an external CLI by prefix: ${external}${example}`;
+}

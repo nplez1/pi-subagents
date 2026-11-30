@@ -987,7 +987,7 @@ Launch an autonomous agent. Available types:
 Custom agents live in .pi/agents/ or {{agentDir}}/agents/.
 ```
 
-Placeholders: `{{typeList}}` (full per-agent descriptions), `{{compactTypeList}}` (first sentence each), `{{agentDir}}` and `{{isolationGuideline}}` (expands with its own leading newline + `- ` bullet when [worktree isolation](#turning-worktrees-off) is on — place it directly after your last rule line; empty when it is off). Unknown placeholders are left verbatim with a stderr warning; a missing or empty file falls back to `"full"` with a warning. Note the usual trust umbrella: a project-level file shapes the orchestrator's prompt, same as project agents and extensions do.
+Placeholders: `{{typeList}}` (full per-agent descriptions), `{{compactTypeList}}` (first sentence each), `{{agentDir}}`, `{{modelSpec}}` (the `agent()` `model` clause — the external-CLI prefixes, naming only the backends this machine has switched on) and `{{isolationGuideline}}` (expands with its own leading newline + `- ` bullet when [worktree isolation](#turning-worktrees-off) is on — place it directly after your last rule line; empty when it is off). Unknown placeholders are left verbatim with a stderr warning; a missing or empty file falls back to `"full"` with a warning. Note the usual trust umbrella: a project-level file shapes the orchestrator's prompt, same as project agents and extensions do.
 
 **Starting point:** copy [`examples/agent-tool-description.md`](examples/agent-tool-description.md) — it reproduces the default full description exactly (a CI test keeps it in sync), so you can trim from a known-good baseline instead of writing from scratch.
 

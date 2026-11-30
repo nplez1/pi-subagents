@@ -43,7 +43,7 @@ import { type RpcHandle, registerRpcHandlers } from "./cross-extension-rpc.js";
 import { loadCustomAgents } from "./custom-agents.js";
 import { formatSpan } from "./duration.js";
 import { GroupJoinManager } from "./group-join.js";
-import { externalModelPrefixes, isolationParam, modelOverrideDescription, resolveAgentInvocationConfig, resolveJoinMode } from "./invocation-config.js";
+import { externalModelPrefixes, isolationParam, modelOverrideDescription, resolveAgentInvocationConfig, resolveJoinMode, workflowModelSpec } from "./invocation-config.js";
 import { describeMention, handleBase, isReservedHandle, parseMention, resolveHandleToType, stripAgentPrefix } from "./mention.js";
 import { runMentionClone } from "./mention-clone.js";
 import { describeModel, type ModelRegistry, registryHasAgyProvider, registryHasClaudeProvider, resolveModel, resolvePinnedModel } from "./model-resolver.js";
@@ -1536,6 +1536,10 @@ Terse command-style prompts produce shallow, generic work.
       compactTypeList: buildCompactTypeListText,
       agentDir: getAgentDir,
       isolationGuideline: () => isolationGuideline,
+      // The workflow description's `agent()` `model` clause. Gated on the live
+      // backend switches like `externalModelPrefixes`, so a machine with
+      // `"agy": false` is never told `agy/*` is a way to name a model.
+      modelSpec: () => workflowModelSpec(),
     };
     // Replacement callback (not a string) — agent descriptions may contain `$&` etc.
     return template.replace(/\{\{(\w+)\}\}/g, (raw, name: string) => {
