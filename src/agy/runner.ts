@@ -98,9 +98,17 @@ import {
 	stdinUserMessage,
 } from "./protocol.js";
 import { AgySession } from "./session.js";
-import { agyToolAllowList, withoutAgyDisallowedTools } from "./tools.js";
+import {
+	AGY_DEFAULT_TOOLS,
+	agyToolAllowList,
+	withoutAgyDisallowedTools,
+} from "./tools.js";
 import { AgyMessageTranslator, type AgyTranslatedUsage } from "./translate.js";
-import { type AgyWorkspace, createAgyWorkspace } from "./workspace.js";
+import {
+	type AgyWorkspace,
+	agyTransport,
+	createAgyWorkspace,
+} from "./workspace.js";
 
 /**
  * Values the pi runner already resolved, handed over rather than re-derived.
@@ -160,14 +168,14 @@ export function agyBinary(): string {
  * `--dangerously-skip-permissions` implements the documented decision that an
  * Antigravity subagent runs with the same autonomy as a pi subagent — in print
  * mode there is no human to answer a permission prompt, so the alternative is not
- * "safer", it is "the agent stalls". It also means the CLI's permission layer is
- * not a policy boundary here: what an agent may do is what its prompt asks of it
- * (see `buildAgentsMd`, and the header of `workspace.ts`).
+ * "safer", it is "the agent stalls". What an agent may call is bounded by the
+ * Custom Agent's `tools:` frontmatter instead — a real boundary, unlike the
+ * `AGENTS.md` transport, which can only ask (see `workspace.ts`).
  *
- * No `--agent`, deliberately. Since 1.5.17 a session started through an agent file
- * is billed at 4x the quota per token (google-antigravity/antigravity-cli#1890,
- * closed "intentional"). The instructions ride in the workspace's `AGENTS.md`
- * instead, which the default agent reads at the standard rate.
+ * `--agent` names the run's Custom Agent, from the workspace. It is absent on the
+ * `AGENTS.md` transport, which a structured-output run needs: a Custom Agent is
+ * never offered the `finish` tool a schema is enforced through (probed on 1.5.22 —
+ * the object came back as prose and `structured_output` was empty).
  */
 export function buildAgyArgs(args: {
 	/** The `agy/*` spec, without the prefix. */
@@ -175,6 +183,8 @@ export function buildAgyArgs(args: {
 	thinkingLevel?: string;
 	/** Workspace directory for `--add-dir`, when one was materialised. */
 	workspaceDir?: string;
+	/** Custom Agent name for `--agent`, when the instructions became one. */
+	agentName?: string;
 	jsonSchema?: string;
 	/** Antigravity conversation id, for `--conversation`. */
 	conversationId?: string;
@@ -192,6 +202,7 @@ export function buildAgyArgs(args: {
 	// a conflict and refuses to start.
 	if (selection.effort) argv.push("--effort", selection.effort);
 	if (args.workspaceDir) argv.push("--add-dir", args.workspaceDir);
+	if (args.agentName) argv.push("--agent", args.agentName);
 	if (args.conversationId) argv.push("--conversation", args.conversationId);
 	if (args.jsonSchema) argv.push("--json-schema", args.jsonSchema);
 	// Opt-in only. The CLI's default is `0` — wait until the turn completes — which is
@@ -207,13 +218,16 @@ export function buildAgyArgs(args: {
 }
 
 /**
- * The `AGENTS.md` a run is given: the system prompt, then the tool policy.
+ * The `AGENTS.md` a run is given on the `agents-md` transport: the system prompt,
+ * then the tool policy.
  *
- * The policy section is ADVICE, not a boundary. The enforced version was the
- * Custom Agent's `tools:` frontmatter, and carrying it there costs 4x the quota
- * per token (see `workspace.ts`). With `--dangerously-skip-permissions` in play
- * the CLI will not stop a component that was not listed, so a declared `tools:`
- * now shapes what the prompt asks for rather than what the agent can do.
+ * That transport exists for structured-output runs (a Custom Agent is not offered
+ * the `finish` tool a schema is enforced through) and as the retreat from the
+ * custom-agent surcharge. Its policy section is ADVICE, not a boundary: with
+ * `--dangerously-skip-permissions` in play the CLI will not stop a component that
+ * was not listed, so the text shapes what the prompt asks for rather than what the
+ * agent can do. Every other run gets an enforced `tools:` list instead — see
+ * `workspace.ts`.
  *
  * One file for the whole run, so the sidecar can carry it forward verbatim and a
  * resumed conversation is handed back exactly the instructions it started with.
@@ -259,6 +273,18 @@ interface AgySessionSidecar {
 	 * restore, and resumes into exactly the behaviour it had.
 	 */
 	systemPrompt?: string;
+	/**
+	 * Which transport carried those instructions.
+	 *
+	 * Recorded because the choice decides the argv: an `agent-file` resume has to
+	 * write the same Custom Agent and pass `--agent` again, and reading the text
+	 * without the transport would restore the prompt through the wrong mechanism
+	 * (an `AGENTS.md`, which would then outrank it). Absent on a sidecar written
+	 * before the transport existed; that resume keeps the old behaviour.
+	 */
+	transport?: "agent-file" | "agents-md";
+	/** The components the Custom Agent declared — an enforced list, so it travels. */
+	tools?: string[];
 }
 
 /**
@@ -791,12 +817,9 @@ export async function runAgyAgent(
 		},
 	});
 
-	// The tool policy, as an advisory section of the run's `AGENTS.md`.
-	//
-	// It used to be the Custom Agent's `tools:` list, which the CLI enforced by not
-	// registering an undeclared component — the stronger boundary, but from 1.5.17
-	// also 4x the quota per token (see `workspace.ts`). See `buildAgentsMd` for what
-	// the text says and why it is advice rather than enforcement.
+	// What this agent may call, in Antigravity's component names: the ENFORCED
+	// `tools:` list on the agent-file transport, and the text `buildAgentsMd` states
+	// on the `AGENTS.md` one. See `workspace.ts` for why the two transports exist.
 	const allowedTools = withoutAgyDisallowedTools(
 		agyToolAllowList(agentConfig?.builtinToolNames, {
 			wildcard: agentConfig?.toolsWildcard,
@@ -804,18 +827,18 @@ export async function runAgyAgent(
 		agentConfig?.disallowedTools,
 	);
 
-	// The instructions travel as the workspace's `AGENTS.md`, and the same workspace
-	// carries the steer hook. Both are per-run configuration, removed in the
-	// `finally` below.
-	//
-	// A structured-output run used to be the exception: `--agent` and `--json-schema`
-	// did not compose, because a Custom Agent is never offered the `finish` tool that
-	// enforces a schema. The default agent has no such conflict, so the schema and
-	// the instructions now coexist and the `<system_instructions>` splice that used
-	// to carry the prompt in the user turn is gone with it.
-	const agentsMd = buildAgentsMd(systemPrompt, allowedTools, {
+	// A Custom Agent by default (smaller prompt, and `tools:` is a boundary), the
+	// workspace's `AGENTS.md` when this run asked for a schema — `--agent` withholds
+	// the `finish` tool a schema is enforced through (see `workspace.ts`).
+	const transport = agyTransport({
 		schema: options.structuredOutput !== undefined,
 	});
+	const instructions =
+		transport === "agent-file"
+			? systemPrompt
+			: buildAgentsMd(systemPrompt, allowedTools, {
+					schema: options.structuredOutput !== undefined,
+				});
 
 	const session = new AgySession({
 		messages: translator.messages,
@@ -827,8 +850,11 @@ export async function runAgyAgent(
 		// starts a new one and the write below overwrites the old record.
 		conversationId: resumeSidecar?.agyConversationId,
 		// Kept on the session as well as the sidecar: an aborted run writes no
-		// sidecar, and a resume must still be handed the instructions.
-		systemPrompt: agentsMd,
+		// sidecar, and a resume must still be handed the instructions — and the
+		// transport that carried them, or a restricted agent resumes unrestricted.
+		systemPrompt: instructions,
+		agyTransport: transport,
+		agyTools: allowedTools,
 		// Having a sidecar path IS being resumable: the sidecar is the record this
 		// extension needs to reopen the conversation later.
 		persisted: Boolean(sidecarPath),
@@ -847,12 +873,17 @@ export async function runAgyAgent(
 		timestamp: Date.now(),
 	});
 
-	// The instructions travel as the workspace's `AGENTS.md`, and the same workspace
-	// carries the steer hook. Both are per-run configuration, removed in the
-	// `finally` below.
+	// The instructions and the steer hook are per-run configuration, removed in the
+	// `finally` below. Exactly one of the two instruction files is written: an
+	// `AGENTS.md` would outrank the agent file's body if both were.
+	const runId = randomUUID();
 	const workspace = createAgyWorkspace({
-		runId: randomUUID(),
-		systemPrompt: agentsMd,
+		runId,
+		systemPrompt: instructions,
+		agent:
+			transport === "agent-file"
+				? { tools: allowedTools, description: `pi subagent (${type})` }
+				: undefined,
 	});
 
 	// What the CLI is asked: the task alone. The transcript already holds the same
@@ -865,6 +896,7 @@ export async function runAgyAgent(
 				modelSpec: model.id,
 				thinkingLevel,
 				workspaceDir: workspace.dir,
+				agentName: workspace.agentName,
 				// A reopened sidecar continues its own conversation.
 				conversationId: resumeSidecar?.agyConversationId,
 				jsonSchema: options.structuredOutput
@@ -904,7 +936,9 @@ export async function runAgyAgent(
 			agyConversationId: session.conversationId,
 			model: model.id,
 			cwd: effectiveCwd,
-			systemPrompt: agentsMd,
+			systemPrompt: instructions,
+			transport,
+			tools: allowedTools,
 		});
 	}
 
@@ -990,16 +1024,34 @@ export async function resumeAgyAgent(
 	});
 
 	// Always materialised: the workspace carries the steer hook, and it also carries
-	// the instructions, which a context file does not keep across runs.
+	// the instructions and the transport that delivered them, neither of which a
+	// context file keeps across runs.
 	const sidecarFile = session.sessionManager.getSessionFile();
-	const fromSidecar = sidecarFile
-		? readAgySidecar(sidecarFile)?.systemPrompt
-		: undefined;
+	const sidecar = sidecarFile ? readAgySidecar(sidecarFile) : undefined;
+	// The live session wins: its fields belong to THIS run, and a reopen gets them
+	// from its own sidecar anyway. Preferring the record would let a run that was
+	// aborted mid-way hand the next resume the previous run's prompt and tools.
+	//
+	// `PI_SUBAGENTS_AGY_TRANSPORT=agents-md` still applies first: that is a
+	// machine-level decision about billing, not a property of the conversation.
+	const transport =
+		agyTransport() === "agents-md"
+			? "agents-md"
+			: (session.agyTransport ?? sidecar?.transport ?? "agents-md");
 	const workspace = createAgyWorkspace({
 		runId: randomUUID(),
-		// The sidecar is the durable record; the session's own copy covers a run whose
-		// sidecar was never written, which is exactly what an abort leaves behind.
-		systemPrompt: fromSidecar ?? session.systemPrompt,
+		systemPrompt: session.systemPrompt ?? sidecar?.systemPrompt,
+		agent:
+			transport === "agent-file"
+				? {
+						// An agent file's `tools:` is a boundary, so a resume declares the same one.
+						// A record that carries no list predates the transport and resolves to
+						// `agents-md` above; the fallback keeps a damaged one from silently
+						// narrowing a run to no tools at all.
+						tools:
+							session.agyTools ?? sidecar?.tools ?? [...AGY_DEFAULT_TOOLS],
+					}
+				: undefined,
 	});
 
 	try {
@@ -1007,9 +1059,10 @@ export async function resumeAgyAgent(
 			modelSpec: session.model.id,
 			thinkingLevel: session.thinkingLevel,
 			workspaceDir: workspace.dir,
-			// No `--agent`: the conversation keeps the system prompt it was created
-			// with. No `--json-schema`: a schema is a property of the original request
-			// rather than of the continuation.
+			// The agent file is re-supplied because the transport is a property of the
+			// process, not something the conversation remembers. No `--json-schema`: a
+			// schema belongs to the original request, not to the continuation.
+			agentName: workspace.agentName,
 			conversationId: session.conversationId,
 		});
 
@@ -1040,6 +1093,10 @@ export async function resumeAgyAgent(
 				...(session.systemPrompt
 					? { systemPrompt: session.systemPrompt }
 					: {}),
+				// The transport travels too, so a second resume rebuilds the same one rather
+				// than reading the text back into the wrong mechanism.
+				...(session.agyTransport ? { transport: session.agyTransport } : {}),
+				...(session.agyTools ? { tools: session.agyTools } : {}),
 			});
 		}
 

@@ -187,7 +187,7 @@ const PI_TO_AGY_TOOLS: Readonly<Record<string, readonly string[]>> = {
  * delegating agent a way to drive a GUI or post to a swarm board is not something
  * `tools: *` was ever able to express.
  */
-const AGY_DEFAULT_TOOLS: readonly string[] = [
+export const AGY_DEFAULT_TOOLS: readonly string[] = [
 	"read_file",
 	"write_file",
 	"edit_file",
@@ -216,7 +216,9 @@ function namesEveryPiBuiltin(declared: readonly string[]): boolean {
 }
 
 /**
- * The components an agent declared, as the advisory list `AGENTS.md` states.
+ * The components an agent declared: the enforced `tools:` list of the run's Custom
+ * Agent, or — on the `AGENTS.md` transport, where that frontmatter is unavailable —
+ * the advisory list `buildAgentsMd` states.
  *
  * `undefined` means the agent declared nothing, which `parseToolsField` fills with
  * every pi built-in — indistinguishable from `tools: *`. Either way the agent asked

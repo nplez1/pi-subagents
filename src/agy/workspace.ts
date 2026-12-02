@@ -7,42 +7,68 @@
  * and `--add-dir` makes a folder one. So each run materialises a small temp
  * directory:
  *
- *   <tmp>/pi-subagents-agy-<run>/AGENTS.md               the instructions
  *   <tmp>/pi-subagents-agy-<run>/.agents/hooks.json      the steer hook
  *   <tmp>/pi-subagents-agy-<run>/.agents/pi-steer.sh     claims a pending steer
  *   <tmp>/pi-subagents-agy-<run>/.agents/pi-steer.json   the steer itself
+ *
+ * and then exactly one of:
+ *
+ *   <tmp>/pi-subagents-agy-<run>/.agents/agents/pi-<run>.md   the instructions, as
+ *                                                       a Custom Agent (`--agent`)
+ *   <tmp>/pi-subagents-agy-<run>/AGENTS.md               the instructions, as a
+ *                                                       context file
  *
  * and passes `--add-dir <tmp>/pi-subagents-agy-<run>`. Probed on 1.5.20: a context
  * file in an ADDED directory is discovered (the run's cwd was elsewhere and the
  * instruction was obeyed), the working directory is unaffected, and a
  * `PreInvocation` hook's `injectSteps` reaches the model mid-run.
  *
- * ## Why `AGENTS.md` and not a Custom Agent
+ * ## Two ways to carry the instructions, and the switch between them
  *
- * `.agents/agents/<name>.md` plus `--agent <name>` is the obvious way to set a
- * prompt, and this module used it first. It is also, from 1.5.17, four times the
- * quota: a session started through `.agents/agents/*`, a plugin agent or their
- * subagents is billed as a custom-agent request at 4.00x per token across both the
- * 5-hour and weekly windows (google-antigravity/antigravity-cli#1890, closed
- * "intentional, not a regression"). The default agent is unchanged, and Google's
- * guidance for keeping standard consumption is to carry instructions in
- * `AGENTS.md`, `GEMINI.md` or skills rather than in an agent file.
+ * A workspace can say what the run is in either of two places, and the choice is
+ * the run's, not this module's:
+ *
+ *   - **A Custom Agent** (`.agents/agents/<name>.md` + `--agent <name>`) is the
+ *     default. Its body is the prompt and its `tools:` frontmatter is a real
+ *     boundary — the CLI does not register a component the agent did not declare,
+ *     so `tools: read` cannot reach the shell (probed: an agent restricted to
+ *     `read_file` answered that it could not run commands rather than running
+ *     one). It is also the cheaper transport: the generated agent's prompt is
+ *     ~3.3k input tokens against the default agent's ~10.7k.
+ *   - **`AGENTS.md`** is what a structured-output run uses, because `--agent` and
+ *     `--json-schema` do not compose: a Custom Agent is never offered the CLI's
+ *     `finish` tool, which is what enforces a schema. Probed on 1.5.22, a schema
+ *     run through an agent file printed the object four times as prose and left
+ *     `structured_output` empty. Its tool list is advice, not a boundary (see
+ *     `buildAgentsMd`). `PI_SUBAGENTS_AGY_TRANSPORT=agents-md` forces this path
+ *     for every run.
+ *
+ * Google's guidance is followed here, not worked around: a custom agent with a
+ * `tools:` list and hooks in `.agents/` are documented customization mechanisms,
+ * and Antigravity's Terms of Service name custom agents, hooks and skills as
+ * permitted configuration (item 6). The reason this module once avoided agent files
+ * was billing: from 1.5.17 a session started through `.agents/agents/*` is
+ * *reported* to bill at 4.00x per token
+ * (google-antigravity/antigravity-cli#1890, closed "intentional"). Measured twice
+ * in print mode on this machine — 1.5.20 and 1.5.22, against a Google AI Pro
+ * subscription — the multiplier is absent: the agent-file run consumed 0.00004387
+ * of the weekly Gemini window for 3,337 tokens against 0.00013644 for 10,753 on the
+ * default agent, i.e. **~1.04x per token and ~3.2x less quota per run**. Print mode
+ * is not the transport #1890 measured (`agy acp`), so if upstream extends the
+ * surcharge this way it shows up as a smaller `remaining_fraction` on
+ * `agy usage`; `PI_SUBAGENTS_AGY_TRANSPORT=agents-md` is the one-variable
+ * retreat.
  *
  * Two consequences are not obvious:
  *
- *   - A context file is read on EVERY run, where a custom agent's prompt was fixed
- *     into the conversation when it was created. A resume therefore has to
- *     re-supply it (probed: a conversation obeyed `AGENTS.md`, and the same
- *     conversation without the file answered from its own judgement), which is why
- *     the sidecar carries the text — see `AgySessionSidecar.systemPrompt`.
- *   - The default agent ships a larger prompt than a generated one (probed: 10.5k
- *     input tokens against 3.7k), so a run sends more tokens but pays 1x for each
- *     of them rather than 4x.
- *
- * The enforced `tools:` list went with the agent file, since that frontmatter WAS
- * the boundary. What remains is advisory: the runner appends a `## Tool policy`
- * section to the file (see `buildAgentsMd`), an instruction to the model rather
- * than a capability limit.
+ *   - An `AGENTS.md` is read on EVERY run, where a custom agent's prompt is the
+ *     session's own. Either way a resume has to re-supply the instructions, which
+ *     is why the sidecar carries the text and the transport that produced it — see
+ *     `AgySessionSidecar`.
+ *   - An `AGENTS.md` in the workspace WINS over an agent file's body (probed: with
+ *     both present, the reply was the `AGENTS.md` instruction). So this module
+ *     writes exactly one of them; writing both would silently discard the prompt
+ *     the agent file was created for.
  *
  * Why a temp directory rather than the user's project or their global
  * `~/.gemini/config/`: discovery is real configuration. An agent file dropped in
@@ -67,10 +93,43 @@ export function agyWorkspaceRoot(): string {
 	return process.env.PI_SUBAGENTS_AGY_WORKSPACE_ROOT?.trim() || tmpdir();
 }
 
+/**
+ * How this run's instructions reach the CLI.
+ *
+ * `agent-file` is the default: a Custom Agent carries the body as its prompt and
+ * its `tools:` as an enforced boundary, and the prompt is about a third of the
+ * default agent's. `agents-md` is the fallback the schema path needs (`--agent`
+ * withholds the CLI's `finish` tool, which is what enforces a schema) and the
+ * retreat if the custom-agent surcharge is ever extended to print mode — set
+ * `PI_SUBAGENTS_AGY_TRANSPORT=agents-md` for every run on a machine that needs it.
+ */
+export type AgyTransport = "agent-file" | "agents-md";
+
+export function agyTransport(options: { schema?: boolean } = {}): AgyTransport {
+	if (process.env.PI_SUBAGENTS_AGY_TRANSPORT?.trim().toLowerCase() === "agents-md") {
+		return "agents-md";
+	}
+	// A schema is enforced through `finish`, and a Custom Agent is not offered it.
+	return options.schema ? "agents-md" : "agent-file";
+}
+
+/**
+ * The agent-file stem, which is also the `--agent` value.
+ *
+ * Derived from the run id so two concurrent runs cannot collide even when their
+ * workspaces are scanned together, and lower-cased/dashed so it is a legal file
+ * name the CLI's discovery will list.
+ */
+export function agyAgentName(runId: string): string {
+	return `pi-${runId.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}`;
+}
+
 /** A materialised workspace, and the directory `--add-dir` has to name. */
 export interface AgyWorkspace {
 	/** Passed to the CLI as `--add-dir`. */
 	dir: string;
+	/** Passed as `--agent` when the instructions became a Custom Agent. */
+	agentName?: string;
 	/**
 	 * Hand the agent an instruction at its next model call.
 	 *
@@ -125,7 +184,8 @@ const STEER_HOOK_COMMAND = "sh pi-steer.sh";
  * and this backend's test matrix live; a Windows install runs hooks with `cmd /c`
  * and would find neither, so on Windows steering is inert. That is stated in the
  * README rather than papered over. The tool policy does NOT depend on this: it is
- * text in the run's `AGENTS.md`, which is platform-neutral.
+ * the agent file's `tools:` frontmatter, or — on the `agents-md` transport — text in
+ * that run's `AGENTS.md`. Both are platform-neutral.
  */
 function hooksJson(): string {
 	return JSON.stringify(
@@ -149,18 +209,56 @@ function steerPayload(message: string): string {
 }
 
 /**
+ * The Custom Agent file: frontmatter the CLI enforces, body as the prompt.
+ *
+ * `tools:` is the point of this transport. An empty list is written as `tools: []`
+ * rather than omitted, because omitted means "the CLI's own default" (read-mostly,
+ * no shell) while `[]` means what pi's `tools: none` means: nothing but the
+ * always-registered `manage_task`.
+ */
+function agentMarkdown(args: {
+	name: string;
+	description: string;
+	tools: readonly string[];
+	prompt: string;
+}): string {
+	const tools = args.tools.length
+		? ["tools:", ...args.tools.map((tool) => `  - ${tool}`)]
+		: ["tools: []"];
+	return [
+		"---",
+		`name: ${args.name}`,
+		`description: ${JSON.stringify(args.description)}`,
+		// Both are probed values from the report this transport follows: a main agent
+		// that is not itself offered as a subagent.
+		"mainAgent: true",
+		"subagent: false",
+		...tools,
+		"---",
+		args.prompt.trim(),
+		"",
+	].join("\n");
+}
+
+/**
  * Materialise a run's workspace.
  *
  * `systemPrompt` omitted means nothing to write — the run has no instructions to
  * carry (a sidecar from before the prompt was recorded). Everything else is always
  * written: the steer channel is per-invocation, so a continuation that dropped it
  * would lose steering.
+ *
+ * `agent` set means the instructions become a Custom Agent and the caller passes
+ * the returned `agentName` as `--agent`; unset means they become `AGENTS.md`.
+ * Exactly one is written, because `AGENTS.md` outranks an agent file's body.
  */
 export function createAgyWorkspace(args: {
 	/** Run id, used for the directory and the agent name so neither can collide. */
 	runId: string;
-	/** The run's instructions, written as the workspace's `AGENTS.md`. */
+	/** The run's instructions: an agent file's body, or the workspace's `AGENTS.md`. */
 	systemPrompt?: string;
+	/** The Custom Agent to write instead of `AGENTS.md`. */
+	agent?: { tools: readonly string[]; description?: string };
 }): AgyWorkspace {
 	const dir = join(agyWorkspaceRoot(), `${WORKSPACE_PREFIX}${args.runId}`);
 	const agentsDir = join(dir, ".agents");
@@ -192,13 +290,34 @@ export function createAgyWorkspace(args: {
 		writeFileSync(join(agentsDir, "pi-steer.sh"), STEER_SCRIPT, "utf-8");
 		writeFileSync(join(agentsDir, "hooks.json"), hooksJson(), "utf-8");
 
-		// The instructions as a context file, NOT a Custom Agent: an agent file plus
-		// `--agent` costs 4x the quota per token from 1.5.17 (see the header).
+		const agentName = args.agent ? agyAgentName(args.runId) : undefined;
+		// Only name an agent that was actually written: `--agent` against a missing
+		// file would be an argument error, and a run with no instructions has none.
+		let written = false;
 		if (args.systemPrompt !== undefined) {
-			writeFileSync(join(dir, "AGENTS.md"), args.systemPrompt, "utf-8");
+			if (args.agent && agentName) {
+				const agentFilesDir = join(dir, ".agents", "agents");
+				mkdirSync(agentFilesDir, { recursive: true });
+				writeFileSync(
+					join(agentFilesDir, `${agentName}.md`),
+					agentMarkdown({
+						name: agentName,
+						description: args.agent.description?.trim() || "pi subagent",
+						tools: args.agent.tools,
+						prompt: args.systemPrompt,
+					}),
+					"utf-8",
+				);
+				written = true;
+			} else {
+				// Exactly one of the two: a context file outranks an agent file's body.
+				writeFileSync(join(dir, "AGENTS.md"), args.systemPrompt, "utf-8");
+			}
 		}
 
-		return { dir, writeSteer, cleanup };
+		return written
+			? { dir, agentName, writeSteer, cleanup }
+			: { dir, writeSteer, cleanup };
 	} catch (error) {
 		cleanup();
 		throw error;

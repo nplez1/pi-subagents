@@ -32,7 +32,7 @@ import type {
 	ExtensionAPI,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type RunOptions, resumeAgent, runAgent } from "../agent-runner.js";
 import { registerAgents } from "../agent-types.js";
 import { DEFAULT_AGENTS } from "../default-agents.js";
@@ -73,7 +73,7 @@ import {
 } from "./tools.js";
 import { AgyMessageTranslator } from "./translate.js";
 import { toAgyDialect, withoutActiveAgentTag } from "./dialect.js";
-import { createAgyWorkspace } from "./workspace.js";
+import { agyTransport, createAgyWorkspace } from "./workspace.js";
 import { withoutPiAgentDirInstructions } from "./context-files.js";
 
 // ─── The fake CLI ────────────────────────────────────────────────────────────
@@ -289,6 +289,8 @@ beforeAll(() => {
 	// Keep every generated workspace under the test's own directory, so a leak is
 	// visible and the real /tmp is not littered.
 	process.env.PI_SUBAGENTS_AGY_WORKSPACE_ROOT = join(workDir, "ws");
+	// A developer's shell must not decide the transport these tests assert on.
+	delete process.env.PI_SUBAGENTS_AGY_TRANSPORT;
 	argvFile = join(workDir, "argv.json");
 	captureFile = join(workDir, "capture.json");
 });
@@ -516,6 +518,25 @@ describe("agy/* model specs", () => {
 // ─── Scope and the machine switch ─────────────────────────────────────────────
 
 describe("the agy backend gate", () => {
+	// `readBackendSetting` reads the machine's real `~/.pi/agent/subagents.json`, and
+	// a file beats `setAgyEnabled()` by design — correct behaviour, bad fixture. An
+	// empty home makes these assertions mean the same thing on every machine: here
+	// the file has carried `"agy"` since the backend was switched on fleet-wide.
+	const developerHome = process.env.HOME;
+	const developerAgentDir = process.env.PI_CODING_AGENT_DIR;
+	beforeEach(() => {
+		process.env.HOME = mkdtempSync(join(workDir, "home-"));
+		// `getAgentDir()` reads this before `homedir()`, so leaving it set would let an
+		// inherited shell defeat the isolation below.
+		delete process.env.PI_CODING_AGENT_DIR;
+	});
+	afterEach(() => {
+		if (developerHome === undefined) delete process.env.HOME;
+		else process.env.HOME = developerHome;
+		if (developerAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = developerAgentDir;
+	});
+
 	it("passes the model-scope gate, wildcard and exact entries alike", () => {
 		// `enabledModels` can never list an agy/* entry, so applying the allowlist as
 		// written would reject every Antigravity spawn.
@@ -786,10 +807,18 @@ describe("agy argument construction", () => {
 		expect(baked[baked.indexOf("--model") + 1]).toBe("gemini-4-neon-high");
 	});
 
-	it("never passes --agent, and adds --add-dir, --json-schema and --conversation", () => {
-		// `--agent` is the 4x path: from 1.5.17 a session started through an agent file
-		// is billed at four times the quota per token, so this argv must never grow one
-		// back. The instructions travel as the workspace's `AGENTS.md` instead.
+	it("passes --agent only when the instructions became a Custom Agent", () => {
+		// The transport decides the argv: a Custom Agent run names its agent file, and
+		// a structured-output run must not (a Custom Agent is never offered the
+		// `finish` tool that enforces a schema).
+		const withAgent = buildAgyArgs({
+			modelSpec: "neon",
+			workspaceDir: "/tmp/ws",
+			agentName: "pi-run-1",
+		});
+		expect(withAgent[withAgent.indexOf("--agent") + 1]).toBe("pi-run-1");
+		expect(withAgent[withAgent.indexOf("--add-dir") + 1]).toBe("/tmp/ws");
+
 		const fresh = buildAgyArgs({
 			modelSpec: "neon",
 			workspaceDir: "/tmp/ws",
@@ -803,10 +832,11 @@ describe("agy argument construction", () => {
 		const resumed = buildAgyArgs({
 			modelSpec: "neon",
 			workspaceDir: "/tmp/ws",
+			agentName: "pi-run-1",
 			conversationId: "c1",
 		});
 		expect(resumed[resumed.indexOf("--conversation") + 1]).toBe("c1");
-		expect(resumed).not.toContain("--agent");
+		expect(resumed[resumed.indexOf("--agent") + 1]).toBe("pi-run-1");
 	});
 });
 
@@ -823,7 +853,7 @@ describe("the generated Antigravity workspace", () => {
 				"You are a test agent.",
 			);
 			// The point of the whole arrangement: nothing for agent discovery to find,
-			// because a session started through `.agents/agents/*` bills at 4x.
+			// because this transport is the one a structured-output run needs.
 			expect(existsSync(join(workspace.dir, ".agents", "agents"))).toBe(false);
 
 			const hooks = JSON.parse(
@@ -840,6 +870,66 @@ describe("the generated Antigravity workspace", () => {
 			workspace.cleanup();
 		}
 		expect(existsSync(workspace.dir)).toBe(false);
+	});
+
+	it("writes the instructions as a Custom Agent with the enforced tools list", () => {
+		const workspace = createAgyWorkspace({
+			runId: "run-3",
+			systemPrompt: "You are a test agent.",
+			agent: { tools: ["read_file", "run_command"], description: "probe" },
+		});
+		try {
+			expect(workspace.agentName).toBe("pi-run-3");
+			const body = readFileSync(
+				join(workspace.dir, ".agents", "agents", "pi-run-3.md"),
+				"utf-8",
+			);
+			expect(body.startsWith("---\nname: pi-run-3\n")).toBe(true);
+			expect(body).toContain("mainAgent: true");
+			expect(body).toContain("subagent: false");
+			expect(body).toContain("tools:\n  - read_file\n  - run_command");
+			expect(body.trimEnd().endsWith("You are a test agent.")).toBe(true);
+			// Exactly one instruction carrier: an `AGENTS.md` would outrank the body.
+			expect(existsSync(join(workspace.dir, "AGENTS.md"))).toBe(false);
+		} finally {
+			workspace.cleanup();
+		}
+	});
+
+	it("writes tools: [] for an agent that may call nothing", () => {
+		// Omitting the key would mean "the CLI's own default" (read-mostly, no shell);
+		// `[]` is what pi's `tools: none` means.
+		const workspace = createAgyWorkspace({
+			runId: "run-4",
+			systemPrompt: "no tools",
+			agent: { tools: [] },
+		});
+		try {
+			expect(
+				readFileSync(
+					join(workspace.dir, ".agents", "agents", "pi-run-4.md"),
+					"utf-8",
+				),
+			).toContain("tools: []");
+		} finally {
+			workspace.cleanup();
+		}
+	});
+
+	it("prefers the agent file, and yields to a schema or an explicit override", () => {
+		const previous = process.env.PI_SUBAGENTS_AGY_TRANSPORT;
+		try {
+			delete process.env.PI_SUBAGENTS_AGY_TRANSPORT;
+			expect(agyTransport()).toBe("agent-file");
+			// A schema is enforced through `finish`, which a Custom Agent is not offered.
+			expect(agyTransport({ schema: true })).toBe("agents-md");
+			// The retreat, for a machine that measures the custom-agent surcharge.
+			process.env.PI_SUBAGENTS_AGY_TRANSPORT = "agents-md";
+			expect(agyTransport()).toBe("agents-md");
+		} finally {
+			if (previous === undefined) delete process.env.PI_SUBAGENTS_AGY_TRANSPORT;
+			else process.env.PI_SUBAGENTS_AGY_TRANSPORT = previous;
+		}
 	});
 
 	it("carries the tool policy as instructions, since the enforced list went with the agent file", () => {
@@ -1311,7 +1401,7 @@ describe("running a subagent on the agy CLI", () => {
 		]);
 	});
 
-	it("passes the model, the effort and the instructions as a context file", async () => {
+	it("passes the model, the effort and the instructions as a Custom Agent", async () => {
 		process.env.FAKE_AGY_ARGV_FILE = argvFile;
 		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
 		try {
@@ -1322,18 +1412,23 @@ describe("running a subagent on the agy CLI", () => {
 			);
 			// Carbon has no xhigh; asking for one would be a usage error.
 			expect(capture.argv[capture.argv.indexOf("--effort") + 1]).toBe("high");
-			expect(capture.argv).not.toContain("--agent");
 			expect(capture.addDir).toContain("pi-subagents-agy-");
-			// The instructions really reach the CLI, as the workspace's context file.
-			expect(capture.workspace?.["AGENTS.md"]).toContain(
+			// The instructions really reach the CLI, as the body of the run's agent file —
+			// and the name the argv carries is the file in this workspace.
+			const agentName = capture.argv[capture.argv.indexOf("--agent") + 1];
+			expect(agentName).toMatch(/^pi-/);
+			expect(capture.workspace?.[`.agents/agents/${agentName}.md`]).toContain(
 				"PARENT SYSTEM PROMPT",
-			);		} finally {
+			);
+			// Exactly one instruction carrier: an `AGENTS.md` would outrank the body.
+			expect(capture.workspace?.["AGENTS.md"]).toBeUndefined();
+		} finally {
 			delete process.env.FAKE_AGY_ARGV_FILE;
 			delete process.env.FAKE_AGY_CAPTURE_FILE;
 		}
 	});
 
-	it("tells a read-only agent its policy, and creates no custom agent", async () => {
+	it("enforces a read-only agent's declaration as its Custom Agent's `tools:`", async () => {
 		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
 		const generalPurpose = DEFAULT_AGENTS.get("general-purpose");
 		expect(generalPurpose).toBeTruthy();
@@ -1364,20 +1459,17 @@ describe("running a subagent on the agy CLI", () => {
 				},
 			);
 			const capture = readCapture();
-			const agentsMd = capture.workspace?.["AGENTS.md"];
-			expect(agentsMd).toBeTruthy();
-			// The policy is instructions now, not a boundary — `tools:` could only be
-			// enforced by an agent file, which bills at 4x the quota per token.
-			expect(agentsMd).toContain(
-				"only these Antigravity components: read_file.",
-			);
-			expect(agentsMd).not.toContain("write_file");
-			// Nothing an agent-discovery scan of the workspace would find.
-			expect(
-				Object.keys(capture.workspace ?? {}).some((path) =>
-					path.startsWith(".agents/agents/"),
-				),
-			).toBe(false);
+			const agentName = capture.argv[capture.argv.indexOf("--agent") + 1];
+			expect(agentName).toMatch(/^pi-/);
+			const agentFile =
+				capture.workspace?.[`.agents/agents/${agentName}.md`] ?? "";
+			// `tools:` is the boundary on this transport, so it has to name exactly what
+			// the agent declared: `read` alone must cost it write, edit and shell.
+			expect(agentFile).toContain("tools:\n  - read_file");
+			expect(agentFile).not.toContain("write_file");
+			expect(agentFile).not.toContain("edit_file");
+			expect(agentFile).not.toContain("run_command");
+			expect(capture.workspace?.["AGENTS.md"]).toBeUndefined();
 		} finally {
 			delete process.env.FAKE_AGY_CAPTURE_FILE;
 			registerAgents(new Map());
@@ -1461,6 +1553,15 @@ describe("running a subagent on the agy CLI", () => {
 			expect(capture.argv[capture.argv.indexOf("--json-schema") + 1]).toContain(
 				'"count"',
 			);
+			// The schema path must not also ship an agent file: `--agent` withholds the
+			// `finish` tool that enforces the schema, so both together are broken by
+			// construction rather than merely redundant.
+			expect(capture.argv).not.toContain("--agent");
+			expect(
+				Object.keys(capture.workspace ?? {}).some((path) =>
+					path.startsWith(".agents/agents/"),
+				),
+			).toBe(false);
 			const agentsMd = capture.workspace?.["AGENTS.md"] ?? "";
 			expect(agentsMd).toContain("## Tool policy");
 			// A schema is enforced through the CLI's own `finish` tool, so a policy that
@@ -1561,6 +1662,7 @@ describe("Antigravity persistence", () => {
 			type: "pi-subagents:agy-session",
 			agyConversationId: "11111111-2222-3333-4444-555555555555",
 			model: "neon",
+			transport: "agent-file",
 		});
 
 		// A continuation reuses the session, so the transcript stays one conversation.
@@ -1580,11 +1682,17 @@ describe("Antigravity persistence", () => {
 			expect(capture.argv[capture.argv.indexOf("--conversation") + 1]).toBe(
 				"11111111-2222-3333-4444-555555555555",
 			);
-			// The instructions travel in the workspace, which a resume re-creates: a
-			// context file is read per run, so the sidecar carries the text and the
-			// continuation is handed the same instructions.
-			expect(capture.workspace?.["AGENTS.md"]).toContain("## Tool policy");
-			expect(capture.argv).not.toContain("--agent");
+			// The instructions and the transport travel in the sidecar, because the
+			// workspace is rebuilt per process: a resume re-creates the same agent file and
+			// names it, so the continuation keeps the same tools boundary.
+			const resumedAgent = capture.argv[capture.argv.indexOf("--agent") + 1];
+			expect(resumedAgent).toMatch(/^pi-/);
+			// The exact list, not merely the key: a fallback to `AGY_DEFAULT_TOOLS` would
+			// still contain "tools:" while widening the boundary.
+			const resumedFile =
+				capture.workspace?.[`.agents/agents/${resumedAgent}.md`] ?? "";
+			expect(resumedFile).toContain("tools:\n  - read_file\n  - write_file");
+			expect(capture.workspace?.["AGENTS.md"]).toBeUndefined();
 			expect(capture.argv[capture.argv.indexOf("--model") + 1]).toBe(
 				"gemini-4-neon",
 			);
@@ -1623,6 +1731,136 @@ describe("Antigravity persistence", () => {
 			expect(readAgySidecar(sidecarPath)?.agyConversationId).toBe(original);
 		} finally {
 			delete process.env.FAKE_AGY_CAPTURE_FILE;
+		}
+	});
+
+	it("keeps a restricted agent restricted across two resumes", async () => {
+		// The boundary lives in the agent file, rebuilt per process, so a resume that
+		// lost it would hand a read-only agent the default toolset mid-conversation.
+		const generalPurpose = DEFAULT_AGENTS.get("general-purpose");
+		expect(generalPurpose).toBeTruthy();
+		registerAgents(
+			new Map([
+				[
+					"read-only-probe",
+					{
+						...generalPurpose!,
+						name: "read-only-probe",
+						description: "probe",
+						builtinToolNames: ["read"],
+					},
+				],
+			]),
+		);
+		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
+		const declaredTools = (): string[] => {
+			const capture = readCapture();
+			const name = capture.argv[capture.argv.indexOf("--agent") + 1];
+			const body = capture.workspace?.[`.agents/agents/${name}.md`] ?? "";
+			return body.split("\n").filter((line) => line.startsWith("  - "));
+		};
+		try {
+			const first = await runAgyAgent(
+				makeCtx(workDir),
+				"read-only-probe",
+				"read something",
+				makeOptions(),
+				{ graceTurns: 5, persistSession: true, sessionDir: workDir },
+			);
+			const session = first.session as unknown as AgySession;
+			expect(declaredTools()).toEqual(["  - read_file"]);
+
+			process.env.FAKE_AGY_SCENARIO = "resume";
+			const second = await resumeAgyAgent(session, "carry on");
+			expect(second.failure).toBeUndefined();
+			expect(declaredTools()).toEqual(["  - read_file"]);
+
+			const record = readAgySidecar(
+				session.sessionManager.getSessionFile() as string,
+			);
+			expect(record?.transport).toBe("agent-file");
+			expect(record?.tools).toEqual(["read_file"]);
+
+			// A second continuation, this time from the live session's own copy.
+			const third = await resumeAgyAgent(session, "and again");
+			expect(third.failure).toBeUndefined();
+			expect(declaredTools()).toEqual(["  - read_file"]);
+		} finally {
+			delete process.env.FAKE_AGY_CAPTURE_FILE;
+			delete process.env.FAKE_AGY_SCENARIO;
+			registerAgents(new Map());
+		}
+	});
+
+	it("reopens a pre-transport sidecar on the current transport, with the current tools", async () => {
+		// Old records carry the prompt but no transport, and the session a reopen builds
+		// always carries one — so a record cannot pin a stale mechanism, and reopening
+		// one can only ever apply the CURRENT agent definition. That is what makes it
+		// safe against the surprising direction: a run resumed this way can be given
+		// fewer tools than it had, never more than the agent declares today.
+		const path = join(workDir, "old-sidecar.json");
+		writeFileSync(
+			path,
+			JSON.stringify({
+				type: "pi-subagents:agy-session",
+				agyConversationId: "old-one",
+				model: "neon",
+				cwd: workDir,
+				systemPrompt: "# Instructions\nstay read-only",
+			}),
+			"utf-8",
+		);
+		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
+		try {
+			const reopened = await runAgyAgent(
+				makeCtx(workDir),
+				"general-purpose",
+				"pick up where we left off",
+				makeOptions(),
+				{ graceTurns: 5, persistSession: true, resumeSessionFile: path },
+			);
+			expect(reopened.failure).toBeUndefined();
+			const capture = readCapture();
+			const agentName = capture.argv[capture.argv.indexOf("--agent") + 1];
+			expect(agentName).toMatch(/^pi-/);
+			expect(
+				capture.workspace?.[`.agents/agents/${agentName}.md`],
+			).toContain("tools:\n  - read_file");
+			expect(capture.workspace?.["AGENTS.md"]).toBeUndefined();
+		} finally {
+			delete process.env.FAKE_AGY_CAPTURE_FILE;
+		}
+	});
+
+	it("honours PI_SUBAGENTS_AGY_TRANSPORT=agents-md on a resume too", async () => {
+		// The override is a machine-level billing decision, so it has to hold for a
+		// continuation as well as a spawn — otherwise a machine that opted out would
+		// quietly opt back in on the second turn of every conversation.
+		process.env.PI_SUBAGENTS_AGY_TRANSPORT = "agents-md";
+		process.env.FAKE_AGY_CAPTURE_FILE = captureFile;
+		try {
+			const first = await runAgyAgent(
+				makeCtx(workDir),
+				"general-purpose",
+				"do the thing",
+				makeOptions(),
+				{ graceTurns: 5, persistSession: true, sessionDir: workDir },
+			);
+			expect(readCapture().argv).not.toContain("--agent");
+
+			process.env.FAKE_AGY_SCENARIO = "resume";
+			const second = await resumeAgyAgent(
+				first.session as unknown as AgySession,
+				"carry on",
+			);
+			expect(second.failure).toBeUndefined();
+			const capture = readCapture();
+			expect(capture.argv).not.toContain("--agent");
+			expect(capture.workspace?.["AGENTS.md"]).toContain("## Tool policy");
+		} finally {
+			delete process.env.PI_SUBAGENTS_AGY_TRANSPORT;
+			delete process.env.FAKE_AGY_CAPTURE_FILE;
+			delete process.env.FAKE_AGY_SCENARIO;
 		}
 	});
 

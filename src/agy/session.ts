@@ -84,6 +84,17 @@ export class AgySession {
 	 */
 	systemPrompt?: string;
 	/**
+	 * How those instructions were carried: a Custom Agent, or the workspace's
+	 * `AGENTS.md`.
+	 *
+	 * Held for the same reason as `systemPrompt` — an ABORTED run writes no sidecar,
+	 * yet its continuation has to rebuild the same transport, or a restricted agent
+	 * would be handed the default agent halfway through a conversation.
+	 */
+	agyTransport?: "agent-file" | "agents-md";
+	/** The components its Custom Agent declared, for that rebuild. */
+	agyTools?: string[];
+	/**
 	 * Whether this run can be continued.
 	 *
 	 * Unlike a pi session — which resume reuses as a live object — an Antigravity
@@ -116,6 +127,8 @@ export class AgySession {
 		sessionFile?: string;
 		conversationId?: string;
 		systemPrompt?: string;
+		agyTransport?: "agent-file" | "agents-md";
+		agyTools?: string[];
 		thinkingLevel?: string;
 		persisted?: boolean;
 		hooks?: AgySessionHooks;
@@ -125,6 +138,8 @@ export class AgySession {
 		this.thinkingLevel = args.thinkingLevel;
 		this.conversationId = args.conversationId;
 		this.systemPrompt = args.systemPrompt;
+		this.agyTransport = args.agyTransport;
+		this.agyTools = args.agyTools;
 		this.persisted = args.persisted ?? false;
 		this.hooks = args.hooks ?? {};
 		const cwd = args.cwd;

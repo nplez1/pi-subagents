@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setAgyEnabled } from "./agy/model.js";
 import { setClaudeCodeEnabled } from "./claude-code/model.js";
 import { resolveAgentInvocationConfig, workflowModelSpec } from "./invocation-config.js";
@@ -123,6 +123,24 @@ describe("resolveAgentInvocationConfig thinking precedence", () => {
  */
 describe("workflowModelSpec", () => {
 	const dir = () => mkdtempSync(join(tmpdir(), "wf-modelspec-"));
+	// `setAgyEnabled()` is the session-only switch, and a settings file outranks it by
+	// design — so a developer whose `~/.pi/agent/subagents.json` carries `"agy"` would
+	// otherwise be asserting against their own machine rather than against the code.
+	// `dir()` is a fresh project directory, so an empty home is all it takes.
+	const developerHome = process.env.HOME;
+	const developerAgentDir = process.env.PI_CODING_AGENT_DIR;
+	beforeEach(() => {
+		process.env.HOME = mkdtempSync(join(tmpdir(), "wf-home-"));
+		// `getAgentDir()` reads this before `homedir()`, so an inherited shell could
+		// otherwise still decide what these tests assert.
+		delete process.env.PI_CODING_AGENT_DIR;
+	});
+	afterEach(() => {
+		if (developerHome === undefined) delete process.env.HOME;
+		else process.env.HOME = developerHome;
+		if (developerAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = developerAgentDir;
+	});
 
 	it("offers only a provider model when both backends are off", () => {
 		setAgyEnabled(false);

@@ -200,13 +200,12 @@ describe.skipIf(!live)("runAgyAgent (live CLI)", () => {
 		expect(String(parsed.word).toUpperCase()).toContain("FLAMINGO");
 	});
 
-	it("obeys instructions carried in AGENTS.md, not an agent file", {
+	it("obeys the instructions carried in its Custom Agent", {
 		timeout: 240_000,
 	}, async () => {
-		// The prompt reaches the model as the workspace's `AGENTS.md`, because a session
-		// started through an agent file bills at 4x the quota per token from 1.5.17
-		// (google-antigravity/antigravity-cli#1890). Probed by hand and pinned here: the
-		// file IS honoured from an `--add-dir` directory, with the run's cwd elsewhere.
+		// The prompt reaches the model as the body of the run's agent file, which the CLI
+		// discovers in an `--add-dir` directory even with the run's cwd elsewhere. This is
+		// the transport every non-schema run uses; the schema path is covered above.
 		const sentinel = "AGYMD-OK";
 		const result = await runAgyAgent(
 			{
@@ -223,14 +222,14 @@ describe.skipIf(!live)("runAgyAgent (live CLI)", () => {
 		expect(result.responseText.trim()).toContain(sentinel);
 	});
 
-	it("restores AGENTS.md when it resumes a conversation", {
+	it("restores the Custom Agent when it resumes a conversation", {
 		timeout: 240_000,
 	}, async () => {
-		// A context file is read on every run rather than fixed into the conversation
-		// (probed: the same conversation answered from its own judgement once the file
-		// was gone), so a continuation has to be handed the instructions again. The
-		// sidecar carries the text — this is the test that says it really does, end to
-		// end, through a second process.
+		// The agent file is per-process configuration rather than something the
+		// conversation remembers (probed: the same conversation answered from its own
+		// judgement once the instructions were gone), so a continuation has to be handed
+		// the agent file again. The sidecar carries the text and the transport — this is
+		// the test that says it really does, end to end, through a second process.
 		const sentinel = "AGYMD-RESUMED";
 		const first = await runAgyAgent(
 			{
