@@ -1,6 +1,6 @@
 // Persistence for pi-subagents operational settings.
 // - Global:  ~/.pi/agent/subagents.json (via getAgentDir()) — manual defaults, never written here
-// - Project: <cwd>/.pi/subagents.json — written by /agents → Settings; overrides global on load
+// - Project: <cwd>/.pi/subagents.json — written by /subagents → Settings; overrides global on load
 
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -41,7 +41,7 @@ export interface SubagentsSettings {
   /**
    * 0 = unlimited — the extension's single source of truth for that convention:
    * `normalizeMaxTurns()` in agent-runner.ts treats 0 → `undefined`, and the
-   * `/agents` → Settings input prompt explicitly says "0 = unlimited".
+   * `/subagents` → Settings input prompt explicitly says "0 = unlimited".
    */
   defaultMaxTurns?: number;
   graceTurns?: number;
@@ -65,7 +65,7 @@ export interface SubagentsSettings {
   backgroundByDefault?: boolean;
   /**
    * Master switch for the subagent scheduler. Defaults to `true`.
-   * When `false`: the scheduler doesn't bind to the session, the `/agents →
+   * When `false`: the scheduler doesn't bind to the session, the `/subagents →
    * Scheduled jobs` menu entry is hidden, and `manage_schedules` refuses to arm
    * a cold job (a `live` loop, which `/loop` owns, is unaffected). Runtime
    * short-circuit is immediate.
@@ -213,7 +213,7 @@ export interface SubagentsSettings {
    * Master switch for scripted workflows. Defaults to `true`.
    *
    * Off is not a soft hide: the `SubagentWorkflow` tool is never registered, so
-   * the model is not told it exists and cannot call it, the `/agents`
+   * the model is not told it exists and cannot call it, the `/subagents`
    * Workflows entry is hidden, and `--subagents-workflow-file` is refused.
    *
    * Absent is not the same as `true`. Unset means *auto*: on, but yielding to
@@ -225,7 +225,7 @@ export interface SubagentsSettings {
    * `resolveWorkflowCollisions` in index.ts.
    *
    * Read once at extension init, before registration, so flipping it in
-   * `/agents → Settings` takes effect on the next pi session — the same
+   * `/subagents → Settings` takes effect on the next pi session — the same
    * contract `schedulingEnabled` has, and for the same reason: a tool spec is
    * fixed once pi has it.
    */
@@ -353,7 +353,7 @@ export interface SubagentsSettings {
    * Per-agent defaults and enable/disable state configured through
    * `/subagents`: `{ "Explore": { model, thinking, enabled } }`.
    *
-   * Deliberately NOT part of the `/agents → Settings` snapshot. That menu
+   * Deliberately NOT part of the `/subagents → Settings` snapshot. That menu
    * writes the whole `subagents.json`, so folding this map into it would copy
    * global overrides into every project file (stale duplicates shadowing later
    * global edits). It has its own read-modify-write path

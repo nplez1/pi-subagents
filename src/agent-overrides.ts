@@ -27,7 +27,7 @@ import type { AgentConfig, ThinkingLevel } from "./types.js";
 
 /**
  * Thinking levels accepted in an override. Mirrors the list the Agent tool and
- * the `/agents` manual wizard advertise (pi-ai's EXTENDED_THINKING_LEVELS);
+ * the `/subagents` manual wizard advertise (pi-ai's EXTENDED_THINKING_LEVELS);
  * a value outside it is dropped rather than persisted as a level pi would
  * reject at spawn time.
  */

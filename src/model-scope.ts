@@ -48,7 +48,7 @@ function backendOptInHint(provider: string, label: string, example: string): str
  * When enabled, subagent model choices are validated against `enabledModels`
  * from pi's settings — both global `<agentDir>/settings.json` and project-local
  * `<cwd>/.pi/settings.json` (project overrides global). Off by default; opt-in
- * via `/agents → Settings`. See the SubagentsSettings.scopeModels docstring for
+ * via `/subagents → Settings`. See the SubagentsSettings.scopeModels docstring for
  * the hard-error vs warn-and-proceed policy and its rationale.
  */
 let scopeModelsEnabled = false;

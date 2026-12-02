@@ -2,7 +2,7 @@
  * schedule-rpc.ts — cross-extension RPC for the subagent scheduler.
  *
  * Why this exists: the scheduler used to be reachable only through the `Agent`
- * tool's `schedule` param and the interactive `/agents → Scheduled jobs` menu, so
+ * tool's `schedule` param and the interactive `/subagents → Scheduled jobs` menu, so
  * a job could be created but never listed or cancelled by anything but a human.
  * Two callers need the programmatic surface: `manage_schedules`, which is the
  * model's one door to created *and* managed jobs, and `/loop`, which presents

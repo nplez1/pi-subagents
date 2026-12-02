@@ -487,7 +487,7 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
       clampLine(
         [
           { text: `  ${glyphs.folded} ${hiddenAgents.size} earlier ${noun} · `, color: "dim" },
-          { text: "/agents → Workflows", color: "dim" },
+          { text: "/subagents → Workflows", color: "dim" },
         ],
         width,
       ),
@@ -530,7 +530,7 @@ export function layoutWorkflowCard(input: WorkflowCardInput): WorkflowCardLine[]
   if (warning) {
     const subject = liveRound === undefined ? "Large workflow" : "Large round";
     lines.push(
-      clampLine([{ text: `  ${glyphs.warning} ${subject} · /agents → Workflows to stop`, color: "warning" }], width),
+      clampLine([{ text: `  ${glyphs.warning} ${subject} · /subagents → Workflows to stop`, color: "warning" }], width),
     );
   }
 

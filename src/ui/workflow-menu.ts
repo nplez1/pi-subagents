@@ -1,7 +1,7 @@
 /**
- * workflow-menu.ts — `/agents → Workflows`, and the run inspector behind it.
+ * workflow-menu.ts — `/subagents → Workflows`, and the run inspector behind it.
  *
- * The same shape `schedule-menu.ts` has for `/agents → Scheduled jobs`: the
+ * The same shape `schedule-menu.ts` has for `/subagents → Scheduled jobs`: the
  * submenu and the overlay it opens live here, and everything they need arrives
  * as {@link WorkflowMenuDeps} rather than through a closure. The inspector is
  * reached from two places — this menu and a `workflow` row in the fleet list —
@@ -245,7 +245,7 @@ async function pickRun(
   return index >= 0 ? tasks[index] : undefined;
 }
 
-/** `/agents → Workflows` — list this session's runs, open one. */
+/** `/subagents → Workflows` — list this session's runs, open one. */
 export async function showWorkflowsMenu(
   ctx: ExtensionCommandContext,
   deps: WorkflowMenuDeps,

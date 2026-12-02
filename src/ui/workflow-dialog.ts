@@ -1,5 +1,5 @@
 /**
- * workflow-dialog.ts — the `/agents → Workflows` tree inspector.
+ * workflow-dialog.ts — the `/subagents → Workflows` tree inspector.
  *
  * ```
  *  review-changes
@@ -1220,7 +1220,7 @@ export function plainWorkflowDialogLines(lines: readonly WorkflowCardLine[]): st
 }
 
 /**
- * The `/agents → Workflows` overlay.
+ * The `/subagents → Workflows` overlay.
  *
  * Deliberately thin: it owns the spinner timer and the theme, and delegates
  * everything else to the two pure functions above. `source` is re-read every

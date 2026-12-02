@@ -9,7 +9,8 @@
  *   manage_schedules     — LLM-callable: create/list/update/pause/resume/run/cancel scheduled work
  *
  * Commands:
- *   /agents                 — Interactive agent management menu
+ *   /subagents           — The agent hub: agent types, per-agent defaults, running
+ *                          runs, scheduled jobs, workflow runs, create, settings
  */
 
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -187,7 +188,7 @@ function createActivityTracker(maxTurns?: number, onStreamUpdate?: () => void) {
 /**
  * Advertised thinking levels, ordered to mirror pi-ai's EXTENDED_THINKING_LEVELS
  * (`off` + every `ThinkingLevel`). Single source for the Agent tool description,
- * the generated-agent template, and the `/agents` wizard so these lists can't
+ * the generated-agent template, and the `/subagents` wizard so these lists can't
  * drift behind pi again (#147). Availability of any level still depends on the
  * host pi version and the selected model — pi clamps unsupported levels down.
  */
@@ -1184,7 +1185,7 @@ export default function (pi: ExtensionAPI) {
   function setBackgroundByDefault(b: boolean) { backgroundByDefault = b; }
 
   // Master switch for the subagent scheduler. Defaults to enabled.
-  // Runtime toggles short-circuit the `/agents → Scheduled jobs` menu entry, the
+  // Runtime toggles short-circuit the `/subagents → Scheduled jobs` menu entry, the
   // scheduler binding and `manage_schedules`' cold-create path immediately.
   // Deliberately NOT a tool-schema switch: the Agent tool's `schedule` param was
   // retired outright, and `manage_schedules` registers either way so a model can
@@ -1196,7 +1197,7 @@ export default function (pi: ExtensionAPI) {
   // Master switch for scripted workflows. Defaults to ON. Off means the
   // `SubagentWorkflow` tool is never registered: the model is not told the
   // feature exists (zero context cost) and has nothing to call. The
-  // `/agents → Workflows` view and `--subagents-workflow-file` are refused too, so
+  // `/subagents → Workflows` view and `--subagents-workflow-file` are refused too, so
   // there is no second door into the same machinery.
   //
   // `workflowsPinned` records that the answer came from the user — a boolean in
@@ -1217,7 +1218,7 @@ export default function (pi: ExtensionAPI) {
   // When enabled, the three hardcoded default agents (general-purpose, Explore,
   // Plan) are not registered. User-defined agents from project/global custom
   // agent dirs are completely unaffected — only DEFAULT_AGENTS are suppressed.
-  // Defaults to false; opt-in via `/agents → Settings` or subagents.json.
+  // Defaults to false; opt-in via `/subagents → Settings` or subagents.json.
   // State lives in agent-types.ts (isDefaultsDisabled) because registerAgents
   // needs it; this wrapper just re-registers after flipping it.
   function setDisableDefaultAgents(b: boolean): void {
@@ -2710,7 +2711,7 @@ Terse command-style prompts produce shallow, generic work.
     // than saying why nothing ran.
     if (!isWorkflowsEnabled()) {
       report(
-        `--${WORKFLOW_FILE_FLAG} ignored: workflows are off. Turn them on in /agents → Settings → Workflows, ` +
+        `--${WORKFLOW_FILE_FLAG} ignored: workflows are off. Turn them on in /subagents → Settings → Workflows, ` +
           'or set `"workflowsEnabled": true` in .pi/subagents.json.',
         "warning",
       );
@@ -2960,7 +2961,7 @@ Terse command-style prompts produce shallow, generic work.
           return textResult(`Workflow "${ref}" is not running (status: ${task.status}).`);
         }
         if (task.abortController.signal.aborted) return textResult(`Workflow "${ref}" is already stopping.`);
-        // The same signal the /agents dialog's stop uses: the runtime terminates
+        // The same signal the /subagents dialog's stop uses: the runtime terminates
         // the script and stops every running agent, without waiting on any of them.
         task.abortController.abort();
         return textResult(`Stopped workflow ${ref}. Its running agents were stopped, and no new ones will start.`);
@@ -3284,7 +3285,7 @@ Terse command-style prompts produce shallow, generic work.
     if (!scheduler.isActive()) {
       notes.push(
         cold.length > 0
-          ? `Scheduling is off in this session (/agents → Settings → Scheduling): these ${cold.length} cold job(s) are held on disk and will not fire. They can still be cancelled here.`
+          ? `Scheduling is off in this session (/subagents → Settings → Scheduling): these ${cold.length} cold job(s) are held on disk and will not fire. They can still be cancelled here.`
           : "Scheduling is off in this session, and its store holds no cold jobs.",
       );
     }
@@ -3346,7 +3347,7 @@ Terse command-style prompts produce shallow, generic work.
   /** An update or run aimed at a job the stopped scheduler cannot act on. */
   function offSchedulerRefusal(job: ScheduledJobView): string {
     return (
-      `Cold job ${job.id} is held in the scheduler's store, but scheduling is off in this project (/agents → Settings → Scheduling), ` +
+      `Cold job ${job.id} is held in the scheduler's store, but scheduling is off in this project (/subagents → Settings → Scheduling), ` +
       `so nothing can change it or fire it from here — only the user can turn scheduling back on. ` +
       `\`cancel\` still works, and reading it with \`list\` still works.`
     );
@@ -3599,7 +3600,7 @@ Terse command-style prompts produce shallow, generic work.
         // Cold: the scheduler owns the timer, so it has to be live before we ask.
         if (!isSchedulingEnabled()) {
           return textResult(
-            "Scheduling is off in this project (/agents → Settings → Scheduling) and only the user can turn it back on, so no cold job can be armed. " +
+            "Scheduling is off in this project (/subagents → Settings → Scheduling) and only the user can turn it back on, so no cold job can be armed. " +
               "A live loop would run in this conversation instead and spend the main context on every fire: ask the user which they want rather than switching silently.",
           );
         }
@@ -3875,7 +3876,7 @@ Terse command-style prompts produce shallow, generic work.
     },
   }));
 
-  // ---- /agents interactive menu ----
+  // ---- /subagents hub and its screens ----
 
   // Directory resolution and the frontmatter edits live in agent-file-toggle.ts
   // so they are reachable from tests — this command handler is only registered
@@ -3928,7 +3929,13 @@ Terse command-style prompts produce shallow, generic work.
     return `${label} (→ ${resolvedFull.replace(/-\d{8}$/, "")})`;
   }
 
-  async function showAgentsMenu(ctx: ExtensionCommandContext) {
+  /**
+   * The `/subagents` hub: one screen over everything this extension owns — the
+   * running runs, the agent files, their defaults, scheduled jobs, workflows and
+   * the settings. Every screen it opens returns here, so the menu is the place a
+   * user drifts back to rather than a one-shot picker.
+   */
+  async function showSubagentsHub(ctx: ExtensionCommandContext) {
     reloadCustomAgents();
     const allNames = getAllTypes();
 
@@ -3943,9 +3950,12 @@ Terse command-style prompts produce shallow, generic work.
       options.push(`Running agents (${agents.length}) — ${running} running, ${done} done`);
     }
 
-    // Agent types list
+    // Agent types and per-agent defaults are two different jobs, and both need
+    // agents to exist: the first edits the files, the second sets what they run
+    // as without touching them. Gated together so an empty roster shows neither.
     if (allNames.length > 0) {
       options.push(`Agent types (${allNames.length})`);
+      options.push(`Per-agent defaults (${allNames.length}) — model, thinking, enabled`);
     }
 
     // Scheduled jobs entry (always present when scheduler is active)
@@ -3980,26 +3990,30 @@ Terse command-style prompts produce shallow, generic work.
       ctx.ui.notify(noAgentsMsg, "info");
     }
 
-    const choice = await ctx.ui.select("Agents", options);
+    const choice = await ctx.ui.select("Subagents", options);
     if (!choice) return;
 
     if (choice.startsWith("Running agents (")) {
       await showRunningAgents(ctx);
-      await showAgentsMenu(ctx);
+      await showSubagentsHub(ctx);
     } else if (choice.startsWith("Agent types (")) {
       await showAllAgentsList(ctx);
-      await showAgentsMenu(ctx);
+      await showSubagentsHub(ctx);
+    } else if (choice.startsWith("Per-agent defaults (")) {
+      await showSubagentsMenu(ctx);
+      await showSubagentsHub(ctx);
     } else if (choice.startsWith("Scheduled jobs (")) {
       await showSchedulesMenu(ctx, scheduler);
-      await showAgentsMenu(ctx);
+      await showSubagentsHub(ctx);
     } else if (choice.startsWith("Workflows (")) {
       await showWorkflowsMenu(ctx, workflowMenuDeps);
-      await showAgentsMenu(ctx);
+      await showSubagentsHub(ctx);
     } else if (choice === "Create new agent") {
       await showCreateWizard(ctx);
+      await showSubagentsHub(ctx);
     } else if (choice === "Settings") {
       await showSettings(ctx);
-      await showAgentsMenu(ctx);
+      await showSubagentsHub(ctx);
     }
   }
 
@@ -4073,7 +4087,7 @@ Terse command-style prompts produce shallow, generic work.
 
   // ---- /subagents — per-agent defaults and enable/disable --------------------
   //
-  // A dedicated command rather than another /agents submenu: this configures the
+  // One screen of the `/subagents` hub, not a command of its own: it configures the
   // agent DEFINITIONS themselves (including plugin-provided ones), stores them in
   // subagents.json rather than editing the .md files, and is the one surface
   // whose changes apply to the next spawn without restarting pi.
@@ -4368,8 +4382,9 @@ Terse command-style prompts produce shallow, generic work.
   }
 
   /**
-   * `/subagents` — scroll the agent definitions, toggle each, and set its
-   * default model/effort. Scope switches between global and project storage.
+   * `/subagents` → Per-agent defaults — scroll the agent definitions, toggle
+   * each, and set its default model/effort. Scope switches between global and
+   * project storage.
    *
    * Built on `SelectList` with a fixed window and a one-line info pane below it,
    * so the dialog is a constant height: the previous `SettingsList` version
@@ -5512,23 +5527,21 @@ Write the file using the write tool. Only write the file, nothing else.`;
     ctx.ui.notify(message, level);
   }
 
-  pi.registerCommand("agents", {
-    description: "Manage agents",
-    handler: async (_args, ctx) => { await showAgentsMenu(ctx); },
-  });
-
-  // The configuration counterpart to /agents: /agents creates, edits and inspects
-  // agent files; /subagents configures what they run as (default model/effort,
-  // enabled) without touching those files, so plugin-provided agents are covered
-  // too. Kept as its own command rather than another /agents entry because it is
-  // the natural place to look for "change my subagent models".
+  // One command, two jobs. The hub creates, edits and inspects agent files and
+  // hosts the run/workflow/schedule screens; `showSubagentsMenu` configures what
+  // those agents run as (default model/thinking, enabled) without touching the
+  // files, so plugin-provided agents are covered too. It stays its own screen —
+  // it is a list, not a menu — and the hub reaches it as one more row rather
+  // than the command being split in two. `/agents` was retired as its own
+  // command because it sat next to pi-modes' `/agent` in the command menu and
+  // was one letter apart from it; `/subagents` is now the only near-neighbour.
   pi.registerCommand("subagents", {
-    description: "Configure subagent defaults (model, thinking, enable/disable)",
-    handler: async (_args, ctx) => { await showSubagentsMenu(ctx); },
+    description: "Manage agents: files, running runs, workflows, settings, and per-agent defaults (model, thinking, enable/disable)",
+    handler: async (_args, ctx) => { await showSubagentsHub(ctx); },
   });
 
   /**
-   * What `/agents → Workflows` and the fleet list's `workflow` rows need from
+   * What `/subagents → Workflows` and the fleet list's `workflow` rows need from
    * here. One object, built once: both entry points open the same inspector,
    * and handing them different views of the session would let the two drift.
    */

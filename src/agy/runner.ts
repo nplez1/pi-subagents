@@ -518,7 +518,7 @@ async function driveAgyProcess(opts: {
 		},
 	});
 
-	// Forward an external abort signal (the manager's /agents stop, or the parent's
+	// Forward an external abort signal (the manager's /subagents stop, or the parent's
 	// Esc) into the same stop path.
 	const onAbortSignal = () => {
 		aborted = true;

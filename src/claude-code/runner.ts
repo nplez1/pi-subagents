@@ -498,7 +498,7 @@ async function driveClaudeProcess(opts: {
 		},
 	});
 
-	// Forward an external abort signal (the manager's /agents stop, or the
+	// Forward an external abort signal (the manager's /subagents stop, or the
 	// parent's Esc) into the same interrupt path.
 	const onAbortSignal = () => {
 		aborted = true;

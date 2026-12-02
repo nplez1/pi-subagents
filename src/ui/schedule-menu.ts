@@ -1,5 +1,5 @@
 /**
- * schedule-menu.ts — `/agents → Scheduled jobs` submenu.
+ * schedule-menu.ts — `/subagents → Scheduled jobs` submenu.
  *
  * Minimal v1 surface: list scheduled jobs, select one to inspect details +
  * confirm cancellation. This is the *user's* view of cold jobs only — creation

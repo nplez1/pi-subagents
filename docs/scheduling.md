@@ -132,7 +132,7 @@ state never reaches a commit in whatever repository pi is running in.
 - `resume` re-arms the cadence; it does not fire. Use `run` for "now".
 - `run` on a live loop is queued for the next idle window; on a cold job it starts immediately and is
   refused while the previous fire is still running.
-- Turning scheduling off (`/agents → Settings → Scheduling`) stops cold jobs firing but keeps them
+- Turning scheduling off (`/subagents → Settings → Scheduling`) stops cold jobs firing but keeps them
   listed and cancellable; it does not touch live loops.
 - `ScheduleWakeup` only paces a self-paced `/loop`; it never creates scheduled work.
 

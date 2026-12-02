@@ -172,7 +172,7 @@ export function setAgyEnabled(value: boolean | undefined): void {
 export function agyDisabledMessage(input: string): string {
 	return [
 		`The Antigravity backend is disabled on this machine, so "${input}" cannot run.`,
-		'It is switched off by `"agy": false` in subagents.json — /agents → Settings → Antigravity.',
+		'It is switched off by `"agy": false` in subagents.json — /subagents → Settings → Antigravity.',
 		"Pick a model from a provider pi serves instead (see /subagents), or remove that setting to",
 		"re-enable the backend.",
 	].join(" ");

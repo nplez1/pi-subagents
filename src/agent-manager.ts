@@ -115,7 +115,7 @@ function occupiesPoolSlot(
  * another agent or a workflow owns.
  *
  * The single definition behind every user-facing surface — the fleet list, the
- * widget, the `/agents` menus, `@handle` resolution, and the completion events
+ * widget, the `/subagents` menus, `@handle` resolution, and the completion events
  * and session entries. An owned child reports through its owner, so surfacing
  * it separately would double-count the same work in the places a person reads.
  */
@@ -253,7 +253,7 @@ interface SpawnOptions {
    * exceeds the limit rather than being invisible to it.
    *
    * Used by the scheduler, so a fired job can't be deferred past its trigger
-   * window, and by the `/agents` agent-file generator, which has no way to
+   * window, and by the `/subagents` agent-file generator, which has no way to
    * cancel a wait (see its call site).
    */
   bypassQueue?: boolean;
@@ -745,7 +745,7 @@ export class AgentManager {
     //
     // The pool is resolved ONCE, here, and carried to `settleRun` below:
     // `poolFor` reads `maxConcurrentForeground`, which the user can change from
-    // `/agents → Settings` mid-run, so recomputing it at settle time would
+    // `/subagents → Settings` mid-run, so recomputing it at settle time would
     // decrement a pool this run never charged (counter underflow, limit
     // silently lifted) or skip the decrement for one it did (leaked slot —
     // every later blocking spawn queues forever). The two startup exits below
@@ -1193,7 +1193,7 @@ export class AgentManager {
       // gets control back while the record stays "running", so nothing stops the
       // model from resuming the same agent again. Starting a second run would
       // overwrite record.abortController — orphaning the live run beyond the
-      // reach of `/agents` stop and abortAll() — double-count the pool slot, and
+      // reach of `/subagents` stop and abortAll() — double-count the pool slot, and
       // then reject from session.prompt() with "Agent is already processing",
       // whose settle path would abort the LIVE run's children and report a
       // failure for a run that is still going. Refuse instead, leaving the
@@ -1236,7 +1236,7 @@ export class AgentManager {
     }
 
     // Foreground resume: run inline and return the settled record. It gets its
-    // own controller, as a background run does, so stop_subagent and /agents stop
+    // own controller, as a background run does, so stop_subagent and /subagents stop
     // reach it. The caller's signal (Esc) forwards to that controller without
     // marking the record stopped, so an interrupted resume still ends "aborted".
     record.status = "running";
@@ -1344,7 +1344,7 @@ export class AgentManager {
     if (occupiesPoolSlot(record)) this.runningBackground++;
     this.onStart?.(record);
 
-    // Fresh abort controller so /agents stop and steering target THIS run rather
+    // Fresh abort controller so /subagents stop and steering target THIS run rather
     // than the previous one's settled controller.
     const abortController = new AbortController();
     record.abortController = abortController;

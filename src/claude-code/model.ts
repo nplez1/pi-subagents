@@ -116,7 +116,7 @@ export function setClaudeCodeEnabled(value: boolean | undefined): void {
 export function claudeCodeDisabledMessage(input: string): string {
   return [
     `The Claude Code backend is disabled on this machine, so "${input}" cannot run.`,
-    "It is switched off by `\"claudeCode\": false` in subagents.json — /agents → Settings → Claude Code.",
+    "It is switched off by `\"claudeCode\": false` in subagents.json — /subagents → Settings → Claude Code.",
     "Pick a model from a provider pi serves instead (for the same Claude models, e.g. the",
     "Copilot or Anthropic entries in /subagents), or remove that setting to re-enable the backend.",
   ].join(" ");

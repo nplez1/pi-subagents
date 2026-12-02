@@ -44,7 +44,7 @@ To iterate, edit the script file and call SubagentWorkflow again with scriptPath
 
 Three things in there matter.
 
-**`Task ID`** is what `resumeFromRunId` takes, and what `/agents → Workflows` lists the run under.
+**`Task ID`** is what `resumeFromRunId` takes, and what `/subagents → Workflows` lists the run under.
 
 **`Script`** is the file to edit. **It is a scratch file in your system temp directory, not in your project** — it will not survive a reboot or a temp sweep. If the workflow turns out to be worth keeping, copy it somewhere durable; see [Save it](#5-save-it). The path means something slightly different depending on how the run was started: for an inline script it is a copy the tool just wrote, and for a run started from `scriptPath` or `name` it is *your own file*, reported straight back.
 
@@ -72,7 +72,7 @@ A **`workflow` row in FleetView**, above the agents, carrying its agent counts w
 
 Each row names the model the child *actually* ran on — read back from its session once pi has resolved its defaults, not the string the script asked for — so a fuzzy `model: "haiku"` reads as the model it resolved to, and an `agent()` that named no model still says what it inherited.
 
-The **inspector**, at `/agents → Workflows` — one column of phases in the order their work began, a nested run's phases indented under the phase that awaited it, and `⏎` to expand that phase's agents in place. `⏎` on an agent opens its prompt, activity and outcome; `⏎` again opens the full conversation, `e` expands or collapses the prompt. A phase shows settled-over-total, so a failed agent counts as work done and is named beside the count (`2/2 · ✘ 1 failed`); a declared phase with no agents gets no row, just a place in the header's `N phases to go`. The detail view has room for the canonical `provider/model-id` and the thinking level, including a level pi clamped (`thinking: low (asked max)`). The full key table is in [the README](../README.md#commands); the four that change the run rather than the view are:
+The **inspector**, at `/subagents → Workflows` — one column of phases in the order their work began, a nested run's phases indented under the phase that awaited it, and `⏎` to expand that phase's agents in place. `⏎` on an agent opens its prompt, activity and outcome; `⏎` again opens the full conversation, `e` expands or collapses the prompt. A phase shows settled-over-total, so a failed agent counts as work done and is named beside the count (`2/2 · ✘ 1 failed`); a declared phase with no agents gets no row, just a place in the header's `N phases to go`. The detail view has room for the canonical `provider/model-id` and the thinking level, including a level pi clamped (`thinking: low (asked max)`). The full key table is in [the README](../README.md#commands); the four that change the run rather than the view are:
 
 | Key | |
 |---|---|
@@ -91,7 +91,7 @@ The fifth key only shows you something:
 
 Because it changes nothing, `c` works at both levels and on an agent that has already settled — which is the usual case, since reading what a child did is most of why the inspector gets opened. The dialog hides itself while the conversation is up and comes back when you close it. A row with no child behind it yet (queued, or replayed from the resume journal) has no conversation to open and does not offer the key.
 
-A run's own agents are not listed separately in the fleet list, the widget, the `/agents` menus or `@handle` resolution — they belong to the run, which reports for them. Use `⏎` in agent detail or `c` in the inspector to open a child's conversation.
+A run's own agents are not listed separately in the fleet list, the widget, the `/subagents` menus or `@handle` resolution — they belong to the run, which reports for them. Use `⏎` in agent detail or `c` in the inspector to open a child's conversation.
 
 ### 4. Edit and re-run
 
@@ -106,7 +106,7 @@ Every run journals each settled `agent()` call beside its script as `<run id>.wo
 Four things it will not do:
 
 - **Cross sessions.** The journal is keyed to the session that wrote it. Restart pi and the run id is dead — you get `No workflow run "<id>" in this session.`
-- **Resume a live run.** Stop it from `/agents → Workflows` first; while it is running you get `Workflow "<id>" is still running.`
+- **Resume a live run.** Stop it from `/subagents → Workflows` first; while it is running you get `Workflow "<id>" is still running.`
 - **Replay a failure.** A journaled failure ends the prefix, so resuming a run that died at agent 5 retries exactly agent 5. That is the point.
 - **Replay a run that used `agent({ resume })` at all.** A replayed agent is text from a file rather than a live child, so there would be no conversation left for a later `resume` to continue.
 
@@ -128,7 +128,7 @@ The file must carry an `export const meta = { name, description }` declaration. 
 
 Then invoke it by name: *"run the auth-audit workflow"*. The model passes `name: "auth-audit"` and the run reports that file back as its `Script:`, so the edit-and-re-run loop still works on it.
 
-**Nothing lists your saved workflows for you.** `/agents → Workflows` is a *run* inspector scoped to the current session, not a workflow browser — with five workflows saved on disk it will show you nothing. You reach a saved workflow by naming it to the model, or with [`--subagents-workflow-file=`](../README.md#cli-flags). Keeping the names memorable is on you.
+**Nothing lists your saved workflows for you.** `/subagents → Workflows` is a *run* inspector scoped to the current session, not a workflow browser — with five workflows saved on disk it will show you nothing. You reach a saved workflow by naming it to the model, or with [`--subagents-workflow-file=`](../README.md#cli-flags). Keeping the names memorable is on you.
 
 ### 6. Parameterize it
 
@@ -299,7 +299,7 @@ The first two are scratch: temp storage, wiped by a reboot or a temp sweep. Only
 
 These are three different things and are easy to conflate: the concurrency figure is how many run *simultaneously*, 4096 is per call rather than per run, and there is deliberately **no cap on the total number of agents a run may schedule**. There used to be one — 1000, billed as a runaway-loop backstop — and it was the wrong axis: a loop that is meant to run for days passes 1000 within a couple of hours, so the ceiling killed healthy work. A script bug that fans out in a tight `while` is still visible: the per-round warning below fires within seconds, and `x stop` in the inspector is the control. A host embedding the runtime can still pass `agentCap` for a boundary of its own.
 
-Above 25 agents in the round in flight, or 1.5M tokens for that round, actual or projected, the card adds `⚠ Large round · /agents → Workflows to stop`. Measured per round rather than per run, because a loop's run total is unbounded by design — a warning against it would switch on in the first hour and never go off.
+Above 25 agents in the round in flight, or 1.5M tokens for that round, actual or projected, the card adds `⚠ Large round · /subagents → Workflows to stop`. Measured per round rather than per run, because a loop's run total is unbounded by design — a warning against it would switch on in the first hour and never go off.
 
 A run's concurrency limit is its own, independent of the session's `maxConcurrent` and `maxConcurrentForeground` pools — its agents do not enter either.
 
@@ -386,7 +386,7 @@ What that buys is a number that can finish. `3/7 agents` is a progress bar only 
 Three things follow from that shape, all of them about a run that does not end:
 
 - **The card draws the round in flight and folds the rest.** One line stands in for every round behind it, so the card's height depends on the round, not on the run.
-- **The inspector steps through rounds.** `[` and `]` in `/agents → Workflows` walk them — over the rounds that exist, so a pass that launched nothing costs no keypress — the header keeps reporting the live round while the body shows a past one, and a past round says so in the title. Returning to the live round resumes following it.
+- **The inspector steps through rounds.** `[` and `]` in `/subagents → Workflows` walk them — over the rounds that exist, so a pass that launched nothing costs no keypress — the header keeps reporting the live round while the body shows a past one, and a past round says so in the title. Returning to the live round resumes following it.
 - **Memory is bounded by design.** Each agent's row is rewritten in place instead of appended four times; once the run holds 10,000 settled rows the oldest rounds collapse to counts, and log lines are capped at their tail. The row, the tokens and the `recordId` (`c` opens a child's conversation) stay for everything still held, and nothing on the run's counters is lost — the header and the fleet row keep counting agents whose rows have been pruned.
 
 A corollary worth knowing when you write the script: **a `phase()` inside `parallel()` or `pipeline()` is per-item work, not a pass.** Three thunks each naming a phase are one round over three items, so round inference is suppressed inside a fan-out and the phase is noted once when it finishes. The boundary you get is the loop *around* the fan-out, which is the only place a pass can really begin. A loop that calls no `phase()` at all has no boundary to find; its detail rows are still pruned at the bound above, it just stays one round.
@@ -409,7 +409,7 @@ The script called `Date.now()`, `new Date()` or `Math.random()`. A script that v
 A typo, or an option from a different tool. The supported set is `label`, `phase`, `model`, `agentType`, `isolation`, `gate`, `resume`, `effort`, `schema`.
 
 **An agent ran as the wrong type and nothing said so.**
-An `agentType` that names no known agent falls back to `general-purpose` **silently** — unlike the `Agent` tool, which tells you. Option *keys* are validated; option *values* are not. Check the spelling against `/agents`; matching is case-insensitive, and a disabled agent does not count.
+An `agentType` that names no known agent falls back to `general-purpose` **silently** — unlike the `Agent` tool, which tells you. Option *keys* are validated; option *values* are not. Check the spelling against `/subagents`; matching is case-insensitive, and a disabled agent does not count.
 
 **`agent()` returned `null`.**
 The agent failed terminally, or you skipped it with `s` in the inspector. These are indistinguishable to the script. With `schema`, it also covers a child that never produced a payload matching the schema.
